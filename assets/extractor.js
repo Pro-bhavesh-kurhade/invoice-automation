@@ -28,7 +28,22 @@
     return window.Tesseract;
   }
 
-  // Extract text + preview PNG dataURL from a PDF file using PDF.js
+  var ocrWorkerPromise = null;
+
+  async function getOcrWorker(onStatus) {
+    if (ocrWorkerPromise) return ocrWorkerPromise;
+    ocrWorkerPromise = (async function () {
+      onStatus && onStatus(18, 'Initializing OCR engine (first time only)...');
+      var Tesseract = await ensureTesseract();
+      if (Tesseract.createWorker) {
+        return await Tesseract.createWorker('eng');
+      }
+      return null;
+    })();
+    return ocrWorkerPromise;
+  }
+
+  // Extract text + lightweight JPEG preview dataURL from a PDF file using PDF.js
   async function extractFromPdf(file, onProgress) {
     onProgress && onProgress(10, 'Loading PDF reader...');
     var pdfjs = await ensurePdfJs();
@@ -37,6 +52,7 @@
 
     var fullText = '';
     var previewDataUrl = '';
+    var usedOcr = false;
 
     for (var i = 1; i <= Math.min(pdf.numPages, 3); i++) {
       onProgress && onProgress(20 + i * 12, 'Reading PDF page ' + i + ' of ' + pdf.numPages + '...');
@@ -45,33 +61,42 @@
       fullText += tc.items.map(function (it) { return it.str; }).join(' ') + '\n';
 
       if (i === 1) {
-        var viewport = page.getViewport({ scale: 1.5 });
+        var viewport = page.getViewport({ scale: 1.4 });
         var canvas = document.createElement('canvas');
         canvas.width = viewport.width;
         canvas.height = viewport.height;
         await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
-        previewDataUrl = canvas.toDataURL('image/png');
+        // Compressed JPEG is ~8x smaller and renders much faster than raw PNG base64
+        previewDataUrl = canvas.toDataURL('image/jpeg', 0.82);
       }
     }
 
     // If scanned PDF has very little selectable text, fall back to OCR on page 1
     if (fullText.trim().length < 40 && previewDataUrl) {
+      usedOcr = true;
       onProgress && onProgress(55, 'Scanned PDF detected, running OCR...');
-      var ocrText = await runOcrOnSource(previewDataUrl, function (pct) {
-        onProgress && onProgress(55 + Math.round(pct * 0.4), 'Running OCR (' + Math.round(pct * 100) + '%)...');
-      });
-      fullText = ocrText;
+      fullText = await runOcrOnSource(previewDataUrl, onProgress);
     }
 
-    return { text: fullText, previewDataUrl: previewDataUrl, source: fullText.trim().length >= 40 ? 'PDF text / OCR' : 'Manual' };
+    return {
+      text: fullText,
+      previewDataUrl: previewDataUrl,
+      source: usedOcr ? 'Scanned PDF (OCR)' : (fullText.trim().length >= 40 ? 'Digital PDF' : 'Manual')
+    };
   }
 
-  async function runOcrOnSource(src, onPct) {
+  async function runOcrOnSource(src, onProgress) {
+    var worker = await getOcrWorker(onProgress);
+    if (worker) {
+      onProgress && onProgress(65, 'Reading text from image...');
+      var wRes = await worker.recognize(src);
+      return (wRes && wRes.data && wRes.data.text) || '';
+    }
     var Tesseract = await ensureTesseract();
     var result = await Tesseract.recognize(src, 'eng', {
       logger: function (m) {
-        if (m.status === 'recognizing text' && onPct) {
-          onPct(m.progress || 0);
+        if (m.status === 'recognizing text' && onProgress) {
+          onProgress(35 + Math.round((m.progress || 0) * 55), 'Reading text (' + Math.round((m.progress || 0) * 100) + '%)...');
         }
       }
     });
@@ -86,16 +111,14 @@
       reader.readAsDataURL(file);
     });
 
-    onProgress && onProgress(15, 'Loading in-browser OCR...');
+    onProgress && onProgress(15, 'Preparing image OCR...');
     var text = '';
     try {
-      text = await runOcrOnSource(dataUrl, function (pct) {
-        onProgress && onProgress(20 + Math.round(pct * 75), 'Reading text (' + Math.round(pct * 100) + '%)...');
-      });
+      text = await runOcrOnSource(dataUrl, onProgress);
     } catch (e) {
       text = '';
     }
-    return { text: text, previewDataUrl: dataUrl, source: text ? 'In-browser OCR' : 'Manual' };
+    return { text: text, previewDataUrl: dataUrl, source: text ? 'Image OCR' : 'Manual' };
   }
 
   function cleanNumber(raw) {
@@ -302,7 +325,20 @@
     return '';
   }
 
-  function validateInvoice(inv, allInvoices) {
+  // O(n) duplicate key map so rendering large queues stays instant
+  function buildDuplicateMap(allInvoices) {
+    var map = {};
+    if (!Array.isArray(allInvoices)) return map;
+    allInvoices.forEach(function (inv) {
+      if (!inv.gstin || !inv.invoice_number) return;
+      var k = inv.gstin.toUpperCase() + '|' + inv.invoice_number.toUpperCase();
+      if (!map[k]) map[k] = [];
+      map[k].push(inv.id);
+    });
+    return map;
+  }
+
+  function validateInvoice(inv, allInvoices, precomputedDupMap) {
     var issues = [];
     var isOcr = /ocr/i.test(inv.source || '');
 
@@ -372,14 +408,13 @@
       issues.push({ field: 'invoice_total', level: 'warn', msg: 'Invoice total is missing.' });
     }
 
-    if (inv.gstin && inv.invoice_number && Array.isArray(allInvoices)) {
-      var dup = allInvoices.find(function (other) {
-        return other.id !== inv.id &&
-          (other.gstin || '').toUpperCase() === inv.gstin.toUpperCase() &&
-          (other.invoice_number || '').toUpperCase() === inv.invoice_number.toUpperCase();
-      });
-      if (dup) {
-        issues.push({ field: 'invoice_number', level: 'error', msg: 'Possible duplicate of invoice #' + dup.id + ' (' + dup.original_name + ').' });
+    if (inv.gstin && inv.invoice_number) {
+      var dMap = precomputedDupMap || buildDuplicateMap(allInvoices);
+      var key = inv.gstin.toUpperCase() + '|' + inv.invoice_number.toUpperCase();
+      var ids = dMap[key] || [];
+      var otherId = ids.find(function (id) { return id !== inv.id; });
+      if (otherId != null) {
+        issues.push({ field: 'invoice_number', level: 'error', msg: 'Possible duplicate of invoice #' + otherId + '.' });
       }
     }
 
@@ -418,20 +453,21 @@
     ctx.fillStyle = '#18181B';
     ctx.font = 'bold 26px Inter, Arial, sans-serif';
     ctx.fillText('Apex Office Supplies Pvt. Ltd.', 68, 224);
-    ctx.font = '18px Inter, Arial, sans-serif';
+    ctx.font = '17px Inter, Arial, sans-serif';
     ctx.fillStyle = '#4A4A52';
-    ctx.fillText('Unit 402, Wagle Industrial Estate, Thane (W), Maharashtra 400604', 68, 256);
-    ctx.fillText('GSTIN: 27AAECA1234F1Z6', 68, 286);
+    ctx.fillText('Unit 402, Wagle Industrial Estate,', 68, 254);
+    ctx.fillText('Thane (W), Maharashtra 400604', 68, 278);
+    ctx.fillText('GSTIN: 27AAECA1234F1Z6', 68, 304);
 
     ctx.fillStyle = '#18181B';
-    ctx.font = 'bold 18px Inter, Arial, sans-serif';
-    ctx.fillText('Invoice No:', 580, 224);
-    ctx.fillText('Invoice Date:', 580, 256);
-    ctx.fillText('Place of Supply:', 580, 288);
-    ctx.font = '18px Inter, Arial, sans-serif';
+    ctx.font = 'bold 17px Inter, Arial, sans-serif';
+    ctx.fillText('Invoice No:', 565, 224);
+    ctx.fillText('Invoice Date:', 565, 254);
+    ctx.fillText('Place of Supply:', 565, 284);
+    ctx.font = '17px Inter, Arial, sans-serif';
     ctx.fillText('AOS/2026-27/0148', 705, 224);
-    ctx.fillText('2026-12-10', 705, 256);
-    ctx.fillText('Maharashtra (27)', 720, 288);
+    ctx.fillText('2026-12-10', 705, 254);
+    ctx.fillText('Maharashtra (27)', 705, 284);
 
     ctx.strokeStyle = '#E2E0D8';
     ctx.lineWidth = 2;
@@ -527,6 +563,7 @@
     extractFromPdf: extractFromPdf,
     extractFromImage: extractFromImage,
     parseInvoiceText: parseInvoiceText,
+    buildDuplicateMap: buildDuplicateMap,
     isValidGstinFormat: isValidGstinFormat,
     verifyGstinChecksum: verifyGstinChecksum,
     validateInvoice: validateInvoice,

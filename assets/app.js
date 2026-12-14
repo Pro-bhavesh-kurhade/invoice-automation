@@ -1,7 +1,8 @@
 (function () {
-  var STORAGE_KEY = 'invoicedesk_v1_records';
+  var STORAGE_KEY = 'invoicedesk_v2_records';
   var DB_NAME = 'invoicedesk_files';
-  var STORE_NAME = 'previews';
+  var STORE_PREVIEWS = 'previews';
+  var STORE_TEXT = 'raw_text';
 
   var state = {
     invoices: [],
@@ -9,73 +10,72 @@
     bridgeConnected: false,
     queueFilter: 'all',
     selectedId: null,
-    previewCache: {}
+    zoom: 1,
+    previewCache: {},
+    textCache: {}
   };
 
-  // IndexedDB for storing preview images privately in browser without hitting localStorage 5MB limit
+  // IndexedDB v2: stores both JPEG previews and raw OCR/PDF text so localStorage stays tiny
   function openIdb() {
     return new Promise(function (resolve, reject) {
-      var req = indexedDB.open(DB_NAME, 1);
+      var req = indexedDB.open(DB_NAME, 2);
       req.onupgradeneeded = function () {
-        if (!req.result.objectStoreNames.contains(STORE_NAME)) {
-          req.result.createObjectStore(STORE_NAME);
-        }
+        var db = req.result;
+        if (!db.objectStoreNames.contains(STORE_PREVIEWS)) db.createObjectStore(STORE_PREVIEWS);
+        if (!db.objectStoreNames.contains(STORE_TEXT)) db.createObjectStore(STORE_TEXT);
       };
       req.onsuccess = function () { resolve(req.result); };
       req.onerror = function () { reject(req.error); };
     });
   }
 
-  async function savePreview(id, dataUrl) {
-    state.previewCache[id] = dataUrl;
+  async function idbPut(store, key, val) {
     try {
       var db = await openIdb();
       await new Promise(function (resolve, reject) {
-        var tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(dataUrl, String(id));
+        var tx = db.transaction(store, 'readwrite');
+        tx.objectStore(store).put(val, String(key));
         tx.oncomplete = resolve;
         tx.onerror = reject;
       });
     } catch (e) {}
   }
 
-  async function loadPreview(id) {
-    if (state.previewCache[id]) return state.previewCache[id];
+  async function idbGet(store, key) {
     try {
       var db = await openIdb();
-      var res = await new Promise(function (resolve) {
-        var tx = db.transaction(STORE_NAME, 'readonly');
-        var r = tx.objectStore(STORE_NAME).get(String(id));
+      return await new Promise(function (resolve) {
+        var tx = db.transaction(store, 'readonly');
+        var r = tx.objectStore(store).get(String(key));
         r.onsuccess = function () { resolve(r.result || ''); };
         r.onerror = function () { resolve(''); };
       });
-      if (res) state.previewCache[id] = res;
-      return res;
     } catch (e) {
       return '';
     }
   }
 
-  async function deletePreview(id) {
-    delete state.previewCache[id];
+  async function idbDel(store, key) {
     try {
       var db = await openIdb();
       await new Promise(function (resolve) {
-        var tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).delete(String(id));
+        var tx = db.transaction(store, 'readwrite');
+        tx.objectStore(store).delete(String(key));
         tx.oncomplete = resolve;
         tx.onerror = resolve;
       });
     } catch (e) {}
   }
 
-  async function clearPreviews() {
+  async function idbClearAll() {
     state.previewCache = {};
+    state.textCache = {};
     try {
       var db = await openIdb();
       await new Promise(function (resolve) {
-        var tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).clear();
+        var tx = db.transaction([STORE_PREVIEWS, STORE_TEXT], 'readwrite');
+        tx.objectStore(STORE_PREVIEWS).clear();
+        tx.objectStore(STORE_TEXT).clear();
         tx.oncomplete = resolve;
         tx.onerror = resolve;
       });
@@ -84,7 +84,7 @@
 
   function loadRecords() {
     try {
-      var raw = localStorage.getItem(STORAGE_KEY);
+      var raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('invoicedesk_v1_records');
       state.invoices = raw ? JSON.parse(raw) : [];
     } catch (e) {
       state.invoices = [];
@@ -93,7 +93,13 @@
 
   function saveRecords() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.invoices));
+      // Strip raw_text from localStorage copy so 5MB quota is never hit
+      var light = state.invoices.map(function (inv) {
+        var copy = Object.assign({}, inv);
+        delete copy.raw_text;
+        return copy;
+      });
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(light));
     } catch (e) {}
   }
 
@@ -102,7 +108,7 @@
   }
 
   function nextId() {
-    return state.invoices.reduce(function (max, inv) { return Math.max(max, inv.id); }, 0) + 1;
+    return state.invoices.reduce(function (m, i) { return Math.max(m, i.id); }, 0) + 1;
   }
 
   function fmtInr(num) {
@@ -112,37 +118,65 @@
   }
 
   // DOM refs
-  var statTotal = document.getElementById('statTotal');
-  var statReview = document.getElementById('statReview');
-  var statApproved = document.getElementById('statApproved');
+  var statSummary = document.getElementById('statSummary');
+  var statPending = document.getElementById('statPending');
   var statValue = document.getElementById('statValue');
-  var tableWrap = document.getElementById('tableWrap');
-  var dropzone = document.getElementById('dropzone');
-  var fileInput = document.getElementById('fileInput');
-  var sampleBtn = document.getElementById('sampleBtn');
-  var topSampleBtn = document.getElementById('topSampleBtn');
-  var progressWrap = document.getElementById('progressWrap');
-  var progressLabel = document.getElementById('progressLabel');
-  var progressBar = document.getElementById('progressBar');
+  var tallyMenuBtn = document.getElementById('tallyMenuBtn');
+  var tallyMenu = document.getElementById('tallyMenu');
+  var tallyDot = document.getElementById('tallyDot');
+  var tallyBtnLabel = document.getElementById('tallyBtnLabel');
+  var tallyStatus = document.getElementById('tallyStatus');
+  var exportMenuBtn = document.getElementById('exportMenuBtn');
+  var exportMenu = document.getElementById('exportMenu');
+  var ledgerFileInput = document.getElementById('ledgerFileInput');
+  var connectBridgeBtn = document.getElementById('connectBridgeBtn');
+  var sampleLedgersBtn = document.getElementById('sampleLedgersBtn');
+  var clearLedgersBtn = document.getElementById('clearLedgersBtn');
+  var pushLiveBtn = document.getElementById('pushLiveBtn');
   var exportXmlBtn = document.getElementById('exportXmlBtn');
   var exportCsvBtn = document.getElementById('exportCsvBtn');
   var clearAllBtn = document.getElementById('clearAllBtn');
-  var workspace = document.getElementById('workspace');
-  var workspaceHeading = document.getElementById('workspace-heading');
-  var previewBox = document.getElementById('previewBox');
-  var previewMeta = document.getElementById('previewMeta');
-  var validationAlerts = document.getElementById('validationAlerts');
-  var reviewForm = document.getElementById('reviewForm');
-  var auditList = document.getElementById('auditList');
-  var deleteInvBtn = document.getElementById('deleteInvBtn');
-  var closeWorkspaceBtn = document.getElementById('closeWorkspaceBtn');
-  var nextBillBtn = document.getElementById('nextBillBtn');
+  var themeBtn = document.getElementById('themeBtn');
+
+  var dropzone = document.getElementById('dropzone');
+  var previewStage = document.getElementById('previewStage');
+  var fileInput = document.getElementById('fileInput');
+  var sampleBtn = document.getElementById('sampleBtn');
+  var emptySampleBtn = document.getElementById('emptySampleBtn');
+  var progressWrap = document.getElementById('progressWrap');
+  var progressLabel = document.getElementById('progressLabel');
+  var progressBar = document.getElementById('progressBar');
   var filterAllBtn = document.getElementById('filterAllBtn');
   var filterAttentionBtn = document.getElementById('filterAttentionBtn');
+  var queueCount = document.getElementById('queueCount');
+  var queueList = document.getElementById('queueList');
+
+  var previewFilename = document.getElementById('previewFilename');
+  var previewSource = document.getElementById('previewSource');
+  var zoomControls = document.getElementById('zoomControls');
+  var zoomOutBtn = document.getElementById('zoomOutBtn');
+  var zoomFitBtn = document.getElementById('zoomFitBtn');
+  var zoomInBtn = document.getElementById('zoomInBtn');
+  var emptyStage = document.getElementById('emptyStage');
+  var previewBox = document.getElementById('previewBox');
+
+  var formHeading = document.getElementById('formHeading');
+  var deleteInvBtn = document.getElementById('deleteInvBtn');
+  var nextBillBtn = document.getElementById('nextBillBtn');
+  var formEmpty = document.getElementById('formEmpty');
+  var reviewForm = document.getElementById('reviewForm');
+  var formFooter = document.getElementById('formFooter');
+  var saveBtn = document.getElementById('saveBtn');
   var approveBtn = document.getElementById('approveBtn');
-  var themeBtn = document.getElementById('themeBtn');
-  var toastEl = document.getElementById('toast');
-  var toastTimer = null;
+  var validationAlerts = document.getElementById('validationAlerts');
+  var auditList = document.getElementById('auditList');
+
+  var aiModelSelect = document.getElementById('aiModelSelect');
+  var autoRunAiToggle = document.getElementById('autoRunAiToggle');
+  var runAiBtn = document.getElementById('runAiBtn');
+  var aiProgressWrap = document.getElementById('aiProgressWrap');
+  var aiProgressLabel = document.getElementById('aiProgressLabel');
+  var aiProgressBar = document.getElementById('aiProgressBar');
 
   var fDocType = document.getElementById('fDocType');
   var fStatus = document.getElementById('fStatus');
@@ -158,168 +192,11 @@
   var fPartyLedger = document.getElementById('fPartyLedger');
   var fCreateParty = document.getElementById('fCreateParty');
   var partyMatchBadge = document.getElementById('partyMatchBadge');
-  var allLedgersList = document.getElementById('allLedgersList');
-  var tallyStatus = document.getElementById('tallyStatus');
-  var ledgerFileInput = document.getElementById('ledgerFileInput');
-  var connectBridgeBtn = document.getElementById('connectBridgeBtn');
-  var sampleLedgersBtn = document.getElementById('sampleLedgersBtn');
-  var clearLedgersBtn = document.getElementById('clearLedgersBtn');
-  var pushLiveBtn = document.getElementById('pushLiveBtn');
-  var aiModelSelect = document.getElementById('aiModelSelect');
-  var topAiModelSelect = document.getElementById('topAiModelSelect');
-  var autoRunAiToggle = document.getElementById('autoRunAiToggle');
-  var runAiBtn = document.getElementById('runAiBtn');
-  var aiProgressWrap = document.getElementById('aiProgressWrap');
-  var aiProgressLabel = document.getElementById('aiProgressLabel');
-  var aiProgressBar = document.getElementById('aiProgressBar');
   var fNotes = document.getElementById('fNotes');
+  var allLedgersList = document.getElementById('allLedgersList');
 
-  function showToast(msg) {
-    toastEl.textContent = msg;
-    toastEl.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { toastEl.hidden = true; }, 2400);
-  }
-
-  function setProgress(pct, label) {
-    if (pct === null) {
-      progressWrap.hidden = true;
-      return;
-    }
-    progressWrap.hidden = false;
-    progressBar.style.width = Math.max(0, Math.min(100, pct)) + '%';
-    progressLabel.textContent = label || 'Processing...';
-  }
-
-  function badgeClass(status) {
-    if (status === 'Approved') return 'badge badge-approved';
-    if (status === 'Rejected') return 'badge badge-rejected';
-    return 'badge badge-review';
-  }
-
-  function renderStats() {
-    var total = state.invoices.length;
-    var approved = state.invoices.filter(function (i) { return i.review_status === 'Approved'; });
-    var review = total - approved.length;
-    var value = approved.reduce(function (sum, i) { return sum + (parseFloat(i.invoice_total || 0) || 0); }, 0);
-
-    statTotal.textContent = total;
-    statReview.textContent = review;
-    statApproved.textContent = approved.length;
-    statValue.textContent = fmtInr(value);
-
-    var hasAny = total > 0;
-    exportXmlBtn.disabled = !hasAny;
-    exportCsvBtn.disabled = !hasAny;
-    clearAllBtn.disabled = !hasAny;
-  }
-
-  function getFilteredInvoices() {
-    var list = state.invoices.slice().reverse();
-    if (state.queueFilter === 'attention') {
-      list = list.filter(function (inv) {
-        var iss = window.InvoiceExtractor.validateInvoice(inv, state.invoices);
-        return iss.length > 0 || inv.review_status !== 'Approved';
-      });
-    }
-    return list;
-  }
-
-  function renderTable() {
-    if (state.invoices.length === 0) {
-      tableWrap.innerHTML = '<div class="empty-table">No invoices yet. Upload a PDF/image above or click <strong>Try Sample Invoice</strong> to test the full flow.</div>';
-      return;
-    }
-
-    var rows = getFilteredInvoices();
-    if (rows.length === 0) {
-      tableWrap.innerHTML = '<div class="empty-table">All caught up! No invoices need attention right now.</div>';
-      return;
-    }
-
-    var table = document.createElement('table');
-    table.innerHTML =
-      '<thead><tr>' +
-      '<th>#</th><th>Party / File</th><th>GSTIN</th><th>Invoice No.</th><th>Date</th><th>Total (INR)</th><th>Checks</th><th>Status</th><th></th>' +
-      '</tr></thead>';
-    var tbody = document.createElement('tbody');
-
-    rows.forEach(function (inv) {
-      var tr = document.createElement('tr');
-      if (inv.id === state.selectedId) tr.className = 'is-selected';
-
-      var issues = window.InvoiceExtractor.validateInvoice(inv, state.invoices);
-      var errCount = issues.filter(function (x) { return x.level === 'error'; }).length;
-      var warnCount = issues.filter(function (x) { return x.level === 'warn'; }).length;
-
-      var tdId = document.createElement('td');
-      tdId.className = 'mono';
-      tdId.textContent = inv.id;
-
-      var tdParty = document.createElement('td');
-      var strong = document.createElement('strong');
-      strong.textContent = inv.party_name || inv.original_name;
-      tdParty.appendChild(strong);
-      if (inv.party_name) {
-        var sub = document.createElement('div');
-        sub.style.fontSize = '12px';
-        sub.style.color = 'var(--text-muted)';
-        sub.textContent = inv.original_name;
-        tdParty.appendChild(sub);
-      }
-
-      var tdGstin = document.createElement('td');
-      tdGstin.className = 'mono';
-      tdGstin.textContent = inv.gstin || '-';
-
-      var tdNo = document.createElement('td');
-      tdNo.className = 'mono';
-      tdNo.textContent = inv.invoice_number || '-';
-
-      var tdDate = document.createElement('td');
-      tdDate.className = 'mono';
-      tdDate.textContent = inv.invoice_date || '-';
-
-      var tdTotal = document.createElement('td');
-      tdTotal.className = 'mono';
-      tdTotal.textContent = inv.invoice_total ? fmtInr(inv.invoice_total) : '-';
-
-      var tdChecks = document.createElement('td');
-      var chip = document.createElement('span');
-      if (errCount > 0) {
-        chip.className = 'check-chip is-err';
-        chip.textContent = errCount + (errCount === 1 ? ' error' : ' errors');
-      } else if (warnCount > 0) {
-        chip.className = 'check-chip is-warn';
-        chip.textContent = warnCount + ' to check';
-      } else {
-        chip.className = 'check-chip is-ok';
-        chip.textContent = 'Clean';
-      }
-      tdChecks.appendChild(chip);
-
-      var tdStatus = document.createElement('td');
-      var b = document.createElement('span');
-      b.className = badgeClass(inv.review_status);
-      b.textContent = inv.review_status;
-      tdStatus.appendChild(b);
-
-      var tdAct = document.createElement('td');
-      var openBtn = document.createElement('button');
-      openBtn.type = 'button';
-      openBtn.className = 'btn btn-secondary btn-sm';
-      openBtn.textContent = 'Review';
-      openBtn.addEventListener('click', function () { selectInvoice(inv.id); });
-      tdAct.appendChild(openBtn);
-
-      tr.append(tdId, tdParty, tdGstin, tdNo, tdDate, tdTotal, tdChecks, tdStatus, tdAct);
-      tbody.appendChild(tr);
-    });
-
-    table.appendChild(tbody);
-    tableWrap.innerHTML = '';
-    tableWrap.appendChild(table);
-  }
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
 
   var FIELD_MAP = {
     party_name: fParty,
@@ -333,407 +210,103 @@
     party_ledger: fPartyLedger
   };
 
-  function applyFieldHighlights(issues) {
-    Object.keys(FIELD_MAP).forEach(function (key) {
-      var input = FIELD_MAP[key];
-      if (!input) return;
-      var wrap = input.closest('.field');
-      if (!wrap) return;
-      wrap.classList.remove('is-error', 'is-warn', 'is-ok');
-      var oldHint = wrap.querySelector('.field-hint');
-      if (oldHint) oldHint.remove();
-
-      var fieldIssues = issues.filter(function (x) { return x.field === key; });
-      if (fieldIssues.length > 0) {
-        var top = fieldIssues.find(function (x) { return x.level === 'error'; }) || fieldIssues[0];
-        wrap.classList.add(top.level === 'error' ? 'is-error' : 'is-warn');
-        var hint = document.createElement('div');
-        hint.className = 'field-hint';
-        hint.textContent = top.msg;
-        wrap.appendChild(hint);
-      } else if (String(input.value || '').trim()) {
-        wrap.classList.add('is-ok');
-      }
-    });
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.hidden = true; }, 2200);
   }
 
-  function renderValidationAlerts(inv) {
-    var issues = window.InvoiceExtractor.validateInvoice(inv, state.invoices);
-    applyFieldHighlights(issues);
-    validationAlerts.innerHTML = '';
-    if (issues.length === 0) {
-      var ok = document.createElement('div');
-      ok.className = 'alert alert-ok';
-      ok.textContent = 'All checks passed: GSTIN format, invoice fields, math, and duplicate check look clean.';
-      validationAlerts.appendChild(ok);
+  function setProgress(pct, label) {
+    if (pct === null) {
+      progressWrap.hidden = true;
       return;
     }
-    var errCount = issues.filter(function (x) { return x.level === 'error'; }).length;
-    var warnCount = issues.filter(function (x) { return x.level === 'warn'; }).length;
-    var summary = document.createElement('div');
-    summary.className = 'alert ' + (errCount > 0 ? 'alert-error' : 'alert-warn');
-    summary.textContent = (errCount ? errCount + ' error(s)' : '') + (errCount && warnCount ? ' and ' : '') + (warnCount ? warnCount + ' field(s) to double-check' : '') + ': highlighted below.';
-    validationAlerts.appendChild(summary);
+    progressWrap.hidden = false;
+    progressBar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    progressLabel.textContent = label || 'Processing...';
   }
 
-  function renderAudit(inv) {
-    auditList.innerHTML = '<h3>Audit Log</h3>';
-    (inv.audit || []).slice().reverse().forEach(function (a) {
-      var div = document.createElement('div');
-      div.className = 'audit-item';
-      div.innerHTML = '<strong>' + a.action + '</strong> (' + a.at + ')' + (a.details ? ' - ' + a.details : '');
-      auditList.appendChild(div);
-    });
+  // Popovers
+  function closeMenus() {
+    tallyMenu.hidden = true;
+    exportMenu.hidden = true;
+    tallyMenuBtn.setAttribute('aria-expanded', 'false');
+    exportMenuBtn.setAttribute('aria-expanded', 'false');
   }
+  tallyMenuBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    var open = tallyMenu.hidden;
+    closeMenus();
+    tallyMenu.hidden = !open;
+    tallyMenuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  exportMenuBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    var open = exportMenu.hidden;
+    closeMenus();
+    exportMenu.hidden = !open;
+    exportMenuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('.menu-wrap')) closeMenus();
+  });
 
-  async function selectInvoice(id) {
-    var inv = state.invoices.find(function (x) { return x.id === id; });
-    if (!inv) return;
-    state.selectedId = id;
-    workspace.hidden = false;
-    workspaceHeading.textContent = 'Review Invoice #' + inv.id + ' (' + inv.original_name + ')';
-
-    fDocType.value = inv.doc_type || 'Purchase';
-    fStatus.value = inv.review_status || 'Needs review';
-    fParty.value = inv.party_name || '';
-    fGstin.value = inv.gstin || '';
-    fInvNo.value = inv.invoice_number || '';
-    fInvDate.value = inv.invoice_date || '';
-    fTaxMode.value = inv.tax_mode || 'CGST+SGST';
-    fTaxable.value = inv.taxable_value || '';
-    fTax.value = inv.tax_amount || '';
-    fTotal.value = inv.invoice_total || '';
-    fLedger.value = inv.ledger_name || '';
-    fPartyLedger.value = inv.party_ledger || '';
-    fCreateParty.checked = Boolean(inv.create_party_ledger);
-    updatePartyMatchBadge(inv);
-    fNotes.value = inv.notes || '';
-
-    renderValidationAlerts(inv);
-    renderAudit(inv);
-    renderTable();
-
-    previewBox.innerHTML = '<div style="padding:20px;color:var(--text-muted);font-size:13px">Loading preview...</div>';
-    var dataUrl = await loadPreview(id);
-    if (dataUrl) {
-      var img = document.createElement('img');
-      img.src = dataUrl;
-      img.alt = 'Preview of ' + inv.original_name;
-      previewBox.innerHTML = '';
-      previewBox.appendChild(img);
-    } else {
-      previewBox.innerHTML = '<div style="padding:20px;color:var(--text-muted);font-size:13px">No preview available for this record.</div>';
-    }
-    previewMeta.textContent = 'Extraction source: ' + (inv.source || 'Manual') + ' | Uploaded: ' + inv.uploaded_at;
-    workspace.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // Zoom controls
+  function applyZoom() {
+    var pct = Math.round(state.zoom * 100);
+    zoomFitBtn.textContent = pct + '%';
+    previewBox.style.width = pct + '%';
   }
-
-  function readFormIntoInvoice(inv) {
-    inv.doc_type = fDocType.value;
-    inv.review_status = fStatus.value;
-    inv.party_name = fParty.value.trim();
-    inv.gstin = fGstin.value.trim().toUpperCase();
-    inv.invoice_number = fInvNo.value.trim();
-    inv.invoice_date = fInvDate.value;
-    inv.tax_mode = fTaxMode.value;
-    inv.taxable_value = fTaxable.value;
-    inv.tax_amount = fTax.value;
-    inv.invoice_total = fTotal.value;
-    inv.ledger_name = fLedger.value.trim();
-    inv.party_ledger = fPartyLedger.value.trim();
-    inv.create_party_ledger = fCreateParty.checked;
-    inv.notes = fNotes.value.trim();
-    inv.updated_at = nowIso();
-    if (inv.ledger_name) {
-      window.TallyLedgerEngine.rememberVendorLedger(inv);
-    }
-  }
-
-  function saveCurrent(forcedStatus) {
-    var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });
-    if (!inv) return;
-    if (forcedStatus) fStatus.value = forcedStatus;
-    readFormIntoInvoice(inv);
-    inv.audit = inv.audit || [];
-    inv.audit.push({ action: forcedStatus === 'Approved' ? 'Approved' : 'Saved', at: nowIso(), details: 'Status: ' + inv.review_status });
-    saveRecords();
-    renderStats();
-    renderTable();
-    renderValidationAlerts(inv);
-    renderAudit(inv);
-    showToast(forcedStatus === 'Approved' ? 'Invoice approved and saved' : 'Changes saved');
-  }
-
-  reviewForm.addEventListener('submit', function (e) {
-    e.preventDefault();
-    saveCurrent();
+  zoomInBtn.addEventListener('click', function () {
+    state.zoom = Math.min(2.0, +(state.zoom + 0.2).toFixed(2));
+    applyZoom();
+  });
+  zoomOutBtn.addEventListener('click', function () {
+    state.zoom = Math.max(0.6, +(state.zoom - 0.2).toFixed(2));
+    applyZoom();
+  });
+  zoomFitBtn.addEventListener('click', function () {
+    state.zoom = 1;
+    applyZoom();
   });
 
-  function findNextUnreviewedId(currentId) {
-    var list = state.invoices;
-    if (list.length <= 1) return null;
-    var idx = list.findIndex(function (x) { return x.id === currentId; });
-    for (var step = 1; step < list.length; step++) {
-      var cand = list[(idx + step) % list.length];
-      if (cand && cand.review_status !== 'Approved') return cand.id;
-    }
-    return null;
-  }
-
-  approveBtn.addEventListener('click', function () {
-    var prevId = state.selectedId;
-    saveCurrent('Approved');
-    var nextIdToOpen = findNextUnreviewedId(prevId);
-    if (nextIdToOpen != null) {
-      selectInvoice(nextIdToOpen);
-      showToast('Approved! Opened next invoice to review.');
-    } else {
-      showToast('All caught up! Every invoice is approved and ready to export.');
-    }
-  });
-
-  nextBillBtn.addEventListener('click', function () {
-    var nextIdToOpen = findNextUnreviewedId(state.selectedId);
-    if (nextIdToOpen != null) {
-      selectInvoice(nextIdToOpen);
-    } else {
-      showToast('No other bills need review.');
-    }
-  });
-
-  filterAllBtn.addEventListener('click', function () {
-    state.queueFilter = 'all';
-    filterAllBtn.classList.add('is-active');
-    filterAttentionBtn.classList.remove('is-active');
-    renderTable();
-  });
-
-  filterAttentionBtn.addEventListener('click', function () {
-    state.queueFilter = 'attention';
-    filterAttentionBtn.classList.add('is-active');
-    filterAllBtn.classList.remove('is-active');
-    renderTable();
-  });
-
-  // Live re-highlight while user edits any field
-  [fParty, fGstin, fInvNo, fInvDate, fTaxMode, fTaxable, fTax, fTotal, fPartyLedger].forEach(function (inp) {
-    if (!inp) return;
-    var evtName = inp.tagName === 'SELECT' ? 'change' : 'input';
-    inp.addEventListener(evtName, function () {
-      var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });
-      if (!inv) return;
-      var draft = Object.assign({}, inv, {
-        party_name: fParty.value.trim(),
-        gstin: fGstin.value.trim().toUpperCase(),
-        invoice_number: fInvNo.value.trim(),
-        invoice_date: fInvDate.value,
-        tax_mode: fTaxMode.value,
-        taxable_value: fTaxable.value,
-        tax_amount: fTax.value,
-        invoice_total: fTotal.value,
-        party_ledger: fPartyLedger.value.trim()
-      });
-      renderValidationAlerts(draft);
-    });
-  });
-
-  closeWorkspaceBtn.addEventListener('click', function () {
-    state.selectedId = null;
-    workspace.hidden = true;
-    renderTable();
-  });
-
-  deleteInvBtn.addEventListener('click', async function () {
-    if (state.selectedId == null) return;
-    var id = state.selectedId;
-    state.invoices = state.invoices.filter(function (x) { return x.id !== id; });
-    await deletePreview(id);
-    saveRecords();
-    state.selectedId = null;
-    workspace.hidden = true;
-    renderStats();
-    renderTable();
-    showToast('Invoice deleted');
-  });
-
-  async function handleFiles(fileList) {
-    var files = Array.prototype.slice.call(fileList || []);
-    if (files.length === 0) return;
-
-    var addedId = null;
-    for (var i = 0; i < files.length; i++) {
-      var file = files[i];
-      var ext = (file.name.split('.').pop() || '').toLowerCase();
-      if (['pdf', 'png', 'jpg', 'jpeg', 'webp'].indexOf(ext) === -1) {
-        showToast('Skipped unsupported file: ' + file.name);
-        continue;
-      }
-
-      setProgress(10, 'Processing ' + file.name + ' (' + (i + 1) + '/' + files.length + ')...');
-      var res;
-      try {
-        if (ext === 'pdf') {
-          res = await window.InvoiceExtractor.extractFromPdf(file, setProgress);
-        } else {
-          res = await window.InvoiceExtractor.extractFromImage(file, setProgress);
-        }
-      } catch (err) {
-        res = { text: '', previewDataUrl: '', source: 'Manual (extraction skipped)' };
-      }
-
-      var fields = window.InvoiceExtractor.parseInvoiceText(res.text);
-      var id = nextId();
-      var ts = nowIso();
-      var inv = Object.assign({
-        id: id,
-        original_name: file.name,
-        source: res.source,
-        raw_text: (res.text || '').slice(0, 6000),
-        review_status: 'Needs review',
-        notes: '',
-        uploaded_at: ts,
-        updated_at: ts,
-        audit: [{ action: 'Uploaded', at: ts, details: res.source }]
-      }, fields);
-      applyLedgerMatching(inv);
-
-      // If user enabled "Auto-run Local AI after upload", run it right away
-      if (autoRunAiToggle && autoRunAiToggle.checked && inv.raw_text) {
-        try {
-          var modelKey = (topAiModelSelect && topAiModelSelect.value) || 'accurate';
-          var aiFields = await window.LocalAiExtractor.extractFieldsWithLocalAi(inv.raw_text, modelKey, setProgress);
-          if (Object.keys(aiFields).length > 0) {
-            Object.assign(inv, aiFields);
-            inv.source = 'Local AI (' + (modelKey === 'fast' ? 'SmolLM2-360M' : 'Qwen2.5-0.5B') + ')';
-            inv.audit.push({ action: 'Local AI extraction', at: nowIso(), details: inv.source });
-            applyLedgerMatching(inv);
-          }
-        } catch (aiErr) {
-          showToast('Local AI skipped: ' + (aiErr.message || 'error'));
-        }
-      }
-
-      state.invoices.push(inv);
-      if (res.previewDataUrl) {
-        await savePreview(id, res.previewDataUrl);
-      }
-      addedId = id;
-    }
-
-    setProgress(null);
-    saveRecords();
-    renderStats();
-    renderTable();
-    if (addedId != null) {
-      selectInvoice(addedId);
-      showToast('Extraction complete. Please verify fields.');
-    }
-    fileInput.value = '';
-  }
-
-  async function addSampleInvoice() {
-    var sample = window.InvoiceExtractor.generateSampleInvoice();
-    var id = nextId();
-    var ts = nowIso();
-    var inv = Object.assign({
-      id: id,
-      original_name: sample.original_name,
-      source: sample.source,
-      raw_text: 'TAX INVOICE\nApex Office Supplies Pvt. Ltd.\nGSTIN: 27AAECA1234F1Z6\nInvoice No: AOS/2026-27/0148\nInvoice Date: 2026-12-10\nTaxable Value: 35000.00\nCGST @ 9%: 3150.00\nSGST @ 9%: 3150.00\nGrand Total: 41300.00',
-      review_status: 'Needs review',
-      notes: 'Synthetic demo invoice',
-      uploaded_at: ts,
-      updated_at: ts,
-      audit: [{ action: 'Sample loaded', at: ts, details: 'Auto-populated synthetic GST invoice' }]
-    }, sample.fields);
-    applyLedgerMatching(inv);
-
-    state.invoices.push(inv);
-    await savePreview(id, sample.previewDataUrl);
-    saveRecords();
-    renderStats();
-    renderTable();
-    selectInvoice(id);
-    showToast('Sample GST invoice loaded');
-  }
-
-  fileInput.addEventListener('change', function () { handleFiles(fileInput.files); });
-  sampleBtn.addEventListener('click', addSampleInvoice);
-  topSampleBtn.addEventListener('click', addSampleInvoice);
-
-  ['dragenter', 'dragover'].forEach(function (ev) {
-    dropzone.addEventListener(ev, function (e) {
-      e.preventDefault();
-      dropzone.classList.add('is-dragover');
-    });
-  });
-  ['dragleave', 'drop'].forEach(function (ev) {
-    dropzone.addEventListener(ev, function (e) {
-      e.preventDefault();
-      dropzone.classList.remove('is-dragover');
-    });
-  });
-  dropzone.addEventListener('drop', function (e) {
-    handleFiles(e.dataTransfer.files);
-  });
-
-  function getExportTargets() {
+  function renderStats() {
+    var total = state.invoices.length;
     var approved = state.invoices.filter(function (i) { return i.review_status === 'Approved'; });
-    if (approved.length > 0) return approved;
-    return state.invoices;
+    var pending = total - approved.length;
+    var value = approved.reduce(function (s, i) { return s + (parseFloat(i.invoice_total || 0) || 0); }, 0);
+
+    statSummary.textContent = total + (total === 1 ? ' bill' : ' bills');
+    statPending.textContent = pending + ' to check';
+    statValue.textContent = '₹' + fmtInr(value);
+
+    var hasAny = total > 0;
+    exportXmlBtn.disabled = !hasAny;
+    exportCsvBtn.disabled = !hasAny;
+    clearAllBtn.disabled = !hasAny;
   }
-
-  exportXmlBtn.addEventListener('click', function () {
-    var targets = getExportTargets();
-    if (targets.length === 0) return;
-    window.InvoiceExporters.exportTallyXML(targets);
-    showToast('Exported ' + targets.length + ' voucher(s) to Tally XML');
-  });
-
-  exportCsvBtn.addEventListener('click', function () {
-    var targets = getExportTargets();
-    if (targets.length === 0) return;
-    window.InvoiceExporters.exportCSV(targets);
-    showToast('Exported ' + targets.length + ' invoice(s) to CSV');
-  });
-
-  clearAllBtn.addEventListener('click', async function () {
-    if (!confirm('Clear all saved invoices from this browser?')) return;
-    state.invoices = [];
-    state.selectedId = null;
-    await clearPreviews();
-    saveRecords();
-    workspace.hidden = true;
-    renderStats();
-    renderTable();
-    showToast('Cleared all invoices');
-  });
-
-  themeBtn.addEventListener('click', function () {
-    var cur = document.documentElement.getAttribute('data-theme') || 'light';
-    var next = cur === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
-    try { localStorage.setItem('inv-theme', next); } catch (e) {}
-  });
 
   function renderLedgersUI() {
     var count = state.ledgers.length;
     allLedgersList.innerHTML = '';
+    var frag = document.createDocumentFragment();
     state.ledgers.forEach(function (l) {
       var opt = document.createElement('option');
       opt.value = l.name;
-      if (l.parent || l.gstin) {
-        opt.label = (l.parent || '') + (l.gstin ? ' | ' + l.gstin : '');
-      }
-      allLedgersList.appendChild(opt);
+      if (l.parent || l.gstin) opt.label = (l.parent || '') + (l.gstin ? ' | ' + l.gstin : '');
+      frag.appendChild(opt);
     });
+    allLedgersList.appendChild(frag);
 
+    tallyDot.className = 'status-dot' + (state.bridgeConnected ? ' is-live' : count > 0 ? ' is-loaded' : '');
     if (count > 0) {
-      var liveTag = state.bridgeConnected ? ' (Live Tally Bridge connected)' : '';
-      tallyStatus.textContent = count + ' Tally ledgers loaded' + liveTag + '. Auto-matching is active on upload and in searchable dropdowns.';
+      tallyBtnLabel.textContent = state.bridgeConnected ? 'Tally Live (' + count + ')' : 'Ledgers (' + count + ')';
+      tallyStatus.textContent = count + ' ledgers loaded' + (state.bridgeConnected ? ' (Live Bridge)' : '');
       clearLedgersBtn.hidden = false;
     } else {
-      tallyStatus.textContent = 'No ledgers loaded yet. Import your Tally XML/CSV export, connect the optional Live Bridge, or load sample ledgers to enable auto-matching and dropdowns.';
+      tallyBtnLabel.textContent = 'Tally Ledgers';
+      tallyStatus.textContent = 'No ledgers loaded';
       clearLedgersBtn.hidden = true;
     }
     pushLiveBtn.hidden = !state.bridgeConnected;
@@ -755,19 +328,17 @@
       inv.party_ledger = inv.party_ledger || inv.party_name || '';
     }
     var remembered = window.TallyLedgerEngine.recallExpenseLedger(inv);
-    if (remembered) {
-      inv.ledger_name = remembered;
-    }
+    if (remembered) inv.ledger_name = remembered;
   }
 
   function updatePartyMatchBadge(inv) {
     partyMatchBadge.className = 'inline-badge';
     var m = inv.party_match_method;
     if (m === 'exact_gstin') {
-      partyMatchBadge.textContent = 'Matched via GSTIN';
+      partyMatchBadge.textContent = 'GSTIN match';
       partyMatchBadge.classList.add('is-ok');
     } else if (m === 'exact_name' || m === 'fuzzy_name') {
-      partyMatchBadge.textContent = 'Matched by name';
+      partyMatchBadge.textContent = 'Name match';
       partyMatchBadge.classList.add('is-ok');
     } else if (m === 'not_found') {
       partyMatchBadge.textContent = 'New ledger';
@@ -777,10 +348,436 @@
     }
   }
 
-  function rematchAllInvoices() {
+  function renderQueue() {
+    var dupMap = window.InvoiceExtractor.buildDuplicateMap(state.invoices);
+    var rows = state.invoices.slice().reverse().filter(function (inv) {
+      if (state.queueFilter !== 'attention') return true;
+      var iss = window.InvoiceExtractor.validateInvoice(inv, state.invoices, dupMap);
+      return iss.length > 0 || inv.review_status !== 'Approved';
+    });
+
+    queueCount.textContent = rows.length;
+    queueList.innerHTML = '';
+
+    if (state.invoices.length === 0) {
+      queueList.innerHTML = '<div class="queue-empty">No invoices uploaded yet.</div>';
+      return;
+    }
+    if (rows.length === 0) {
+      queueList.innerHTML = '<div class="queue-empty">All caught up. Nothing needs attention.</div>';
+      return;
+    }
+
+    var frag = document.createDocumentFragment();
+    rows.forEach(function (inv) {
+      var issues = window.InvoiceExtractor.validateInvoice(inv, state.invoices, dupMap);
+      var errCount = issues.filter(function (x) { return x.level === 'error'; }).length;
+      var warnCount = issues.filter(function (x) { return x.level === 'warn'; }).length;
+
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'q-item' + (inv.id === state.selectedId ? ' is-selected' : '');
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', inv.id === state.selectedId ? 'true' : 'false');
+
+      var dotClass = errCount > 0 ? 'is-err' : warnCount > 0 ? 'is-warn' : 'is-ok';
+      var flagText = errCount > 0 ? errCount + (errCount === 1 ? ' error' : ' errors')
+        : warnCount > 0 ? warnCount + ' to check'
+          : (inv.review_status === 'Approved' ? 'Approved' : 'Clean');
+
+      var top = document.createElement('div');
+      top.className = 'q-top';
+      var partyWrap = document.createElement('div');
+      partyWrap.className = 'q-party-wrap';
+      var dot = document.createElement('span');
+      dot.className = 'q-dot ' + dotClass;
+      var pName = document.createElement('span');
+      pName.className = 'q-party';
+      pName.textContent = inv.party_name || inv.original_name;
+      partyWrap.append(dot, pName);
+
+      var tot = document.createElement('span');
+      tot.className = 'q-total mono';
+      tot.textContent = inv.invoice_total ? '₹' + fmtInr(inv.invoice_total) : '-';
+      top.append(partyWrap, tot);
+
+      var meta = document.createElement('div');
+      meta.className = 'q-meta';
+      var invNo = document.createElement('span');
+      invNo.className = 'mono';
+      invNo.textContent = inv.invoice_number || ('#' + inv.id);
+      var flag = document.createElement('span');
+      flag.className = 'q-flag ' + dotClass;
+      flag.textContent = flagText;
+      meta.append(invNo, flag);
+
+      btn.append(top, meta);
+      btn.addEventListener('click', function () { selectInvoice(inv.id); });
+      frag.appendChild(btn);
+    });
+    queueList.appendChild(frag);
+  }
+
+  function applyFieldHighlights(issues) {
+    Object.keys(FIELD_MAP).forEach(function (key) {
+      var input = FIELD_MAP[key];
+      if (!input) return;
+      var wrap = input.closest('.field');
+      if (!wrap) return;
+      wrap.classList.remove('is-error', 'is-warn', 'is-ok');
+      var old = wrap.querySelector('.field-hint');
+      if (old) old.remove();
+
+      var list = issues.filter(function (x) { return x.field === key; });
+      if (list.length > 0) {
+        var top = list.find(function (x) { return x.level === 'error'; }) || list[0];
+        wrap.classList.add(top.level === 'error' ? 'is-error' : 'is-warn');
+        var hint = document.createElement('div');
+        hint.className = 'field-hint';
+        hint.textContent = top.msg;
+        wrap.appendChild(hint);
+      } else if (String(input.value || '').trim()) {
+        wrap.classList.add('is-ok');
+      }
+    });
+  }
+
+  function renderValidation(inv) {
+    var dupMap = window.InvoiceExtractor.buildDuplicateMap(state.invoices);
+    var issues = window.InvoiceExtractor.validateInvoice(inv, state.invoices, dupMap);
+    applyFieldHighlights(issues);
+    validationAlerts.innerHTML = '';
+    var errCount = issues.filter(function (x) { return x.level === 'error'; }).length;
+    var warnCount = issues.filter(function (x) { return x.level === 'warn'; }).length;
+    var box = document.createElement('div');
+    if (errCount === 0 && warnCount === 0) {
+      box.className = 'alert alert-ok';
+      box.textContent = 'All checks passed.';
+    } else {
+      box.className = 'alert ' + (errCount > 0 ? 'alert-error' : 'alert-warn');
+      box.textContent = (errCount ? errCount + ' error(s)' : '') + (errCount && warnCount ? ', ' : '') + (warnCount ? warnCount + ' to check' : '');
+    }
+    validationAlerts.appendChild(box);
+  }
+
+  function renderAudit(inv) {
+    auditList.innerHTML = '';
+    (inv.audit || []).slice().reverse().forEach(function (a) {
+      var d = document.createElement('div');
+      d.className = 'audit-item';
+      d.innerHTML = '<strong>' + a.action + '</strong> · ' + a.at + (a.details ? ' (' + a.details + ')' : '');
+      auditList.appendChild(d);
+    });
+  }
+
+  function clearSelectionUI() {
+    state.selectedId = null;
+    previewFilename.textContent = 'No invoice selected';
+    previewSource.textContent = '';
+    zoomControls.hidden = true;
+    emptyStage.hidden = false;
+    previewBox.hidden = true;
+    formHeading.textContent = 'Voucher Details';
+    deleteInvBtn.disabled = true;
+    nextBillBtn.disabled = true;
+    formEmpty.hidden = false;
+    reviewForm.hidden = true;
+    formFooter.hidden = true;
+  }
+
+  async function selectInvoice(id) {
+    var inv = state.invoices.find(function (x) { return x.id === id; });
+    if (!inv) return;
+    state.selectedId = id;
+    state.zoom = 1;
+    applyZoom();
+
+    previewFilename.textContent = inv.original_name;
+    previewSource.textContent = inv.source || 'Manual';
+    zoomControls.hidden = false;
+    emptyStage.hidden = true;
+    previewBox.hidden = false;
+
+    formHeading.textContent = 'Invoice #' + inv.id;
+    deleteInvBtn.disabled = false;
+    nextBillBtn.disabled = state.invoices.length <= 1;
+    formEmpty.hidden = true;
+    reviewForm.hidden = false;
+    formFooter.hidden = false;
+
+    fDocType.value = inv.doc_type || 'Purchase';
+    fStatus.value = inv.review_status || 'Needs review';
+    fParty.value = inv.party_name || '';
+    fGstin.value = inv.gstin || '';
+    fInvNo.value = inv.invoice_number || '';
+    fInvDate.value = inv.invoice_date || '';
+    fTaxMode.value = inv.tax_mode || 'CGST+SGST';
+    fTaxable.value = inv.taxable_value || '';
+    fTax.value = inv.tax_amount || '';
+    fTotal.value = inv.invoice_total || '';
+    fLedger.value = inv.ledger_name || '';
+    fPartyLedger.value = inv.party_ledger || '';
+    fCreateParty.checked = Boolean(inv.create_party_ledger);
+    fNotes.value = inv.notes || '';
+    updatePartyMatchBadge(inv);
+    renderValidation(inv);
+    renderAudit(inv);
+    renderQueue();
+
+    var dataUrl = state.previewCache[id] || await idbGet(STORE_PREVIEWS, id);
+    if (dataUrl) state.previewCache[id] = dataUrl;
+    if (state.selectedId !== id) return;
+    previewBox.innerHTML = dataUrl
+      ? '<img src="' + dataUrl + '" alt="Preview of ' + inv.original_name.replace(/"/g, '') + '" />'
+      : '<div style="padding:24px;color:#666;font-size:13px">No preview available.</div>';
+  }
+
+  function readForm(inv) {
+    inv.doc_type = fDocType.value;
+    inv.review_status = fStatus.value;
+    inv.party_name = fParty.value.trim();
+    inv.gstin = fGstin.value.trim().toUpperCase();
+    inv.invoice_number = fInvNo.value.trim();
+    inv.invoice_date = fInvDate.value;
+    inv.tax_mode = fTaxMode.value;
+    inv.taxable_value = fTaxable.value;
+    inv.tax_amount = fTax.value;
+    inv.invoice_total = fTotal.value;
+    inv.ledger_name = fLedger.value.trim();
+    inv.party_ledger = fPartyLedger.value.trim();
+    inv.create_party_ledger = fCreateParty.checked;
+    inv.notes = fNotes.value.trim();
+    inv.updated_at = nowIso();
+    if (inv.ledger_name) window.TallyLedgerEngine.rememberVendorLedger(inv);
+  }
+
+  function saveCurrent(forcedStatus) {
+    var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });
+    if (!inv) return null;
+    if (forcedStatus) fStatus.value = forcedStatus;
+    readForm(inv);
+    inv.audit = inv.audit || [];
+    inv.audit.push({ action: forcedStatus === 'Approved' ? 'Approved' : 'Saved', at: nowIso(), details: inv.review_status });
+    saveRecords();
+    renderStats();
+    renderQueue();
+    renderValidation(inv);
+    renderAudit(inv);
+    return inv;
+  }
+
+  function findNextUnreviewed(currentId) {
+    var list = state.invoices;
+    if (list.length <= 1) return null;
+    var idx = list.findIndex(function (x) { return x.id === currentId; });
+    for (var s = 1; s < list.length; s++) {
+      var cand = list[(idx + s) % list.length];
+      if (cand && cand.review_status !== 'Approved') return cand.id;
+    }
+    return null;
+  }
+
+  saveBtn.addEventListener('click', function () {
+    if (saveCurrent()) showToast('Saved changes');
+  });
+
+  approveBtn.addEventListener('click', function () {
+    var cur = state.selectedId;
+    if (!saveCurrent('Approved')) return;
+    var next = findNextUnreviewed(cur);
+    if (next != null) {
+      selectInvoice(next);
+      showToast('Approved. Opened next bill.');
+    } else {
+      showToast('All caught up! Ready to export.');
+    }
+  });
+
+  nextBillBtn.addEventListener('click', function () {
+    var next = findNextUnreviewed(state.selectedId);
+    if (next != null) selectInvoice(next);
+    else showToast('No other bills need review.');
+  });
+
+  deleteInvBtn.addEventListener('click', async function () {
+    if (state.selectedId == null) return;
+    var id = state.selectedId;
+    state.invoices = state.invoices.filter(function (x) { return x.id !== id; });
+    delete state.previewCache[id];
+    delete state.textCache[id];
+    await idbDel(STORE_PREVIEWS, id);
+    await idbDel(STORE_TEXT, id);
+    saveRecords();
+    renderStats();
+    if (state.invoices.length > 0) {
+      selectInvoice(state.invoices[state.invoices.length - 1].id);
+    } else {
+      clearSelectionUI();
+      renderQueue();
+    }
+    showToast('Invoice deleted');
+  });
+
+  filterAllBtn.addEventListener('click', function () {
+    state.queueFilter = 'all';
+    filterAllBtn.classList.add('is-active');
+    filterAttentionBtn.classList.remove('is-active');
+    renderQueue();
+  });
+
+  filterAttentionBtn.addEventListener('click', function () {
+    state.queueFilter = 'attention';
+    filterAttentionBtn.classList.add('is-active');
+    filterAllBtn.classList.remove('is-active');
+    renderQueue();
+  });
+
+  // Live validation while typing
+  Object.keys(FIELD_MAP).forEach(function (k) {
+    var inp = FIELD_MAP[k];
+    var evt = inp.tagName === 'SELECT' ? 'change' : 'input';
+    inp.addEventListener(evt, function () {
+      var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });
+      if (!inv) return;
+      var draft = Object.assign({}, inv, {
+        party_name: fParty.value.trim(),
+        gstin: fGstin.value.trim().toUpperCase(),
+        invoice_number: fInvNo.value.trim(),
+        invoice_date: fInvDate.value,
+        tax_mode: fTaxMode.value,
+        taxable_value: fTaxable.value,
+        tax_amount: fTax.value,
+        invoice_total: fTotal.value,
+        party_ledger: fPartyLedger.value.trim()
+      });
+      renderValidation(draft);
+    });
+  });
+
+  async function handleFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    var lastId = null;
+
+    for (var i = 0; i < files.length; i++) {
+      var file = files[i];
+      var ext = (file.name.split('.').pop() || '').toLowerCase();
+      if (['pdf', 'png', 'jpg', 'jpeg', 'webp'].indexOf(ext) === -1) {
+        showToast('Skipped unsupported: ' + file.name);
+        continue;
+      }
+      setProgress(10, 'Processing ' + file.name + ' (' + (i + 1) + '/' + files.length + ')');
+      var res;
+      try {
+        res = ext === 'pdf'
+          ? await window.InvoiceExtractor.extractFromPdf(file, setProgress)
+          : await window.InvoiceExtractor.extractFromImage(file, setProgress);
+      } catch (err) {
+        res = { text: '', previewDataUrl: '', source: 'Manual' };
+      }
+
+      var fields = window.InvoiceExtractor.parseInvoiceText(res.text);
+      var id = nextId();
+      var ts = nowIso();
+      var rawText = (res.text || '').slice(0, 6000);
+      var inv = Object.assign({
+        id: id,
+        original_name: file.name,
+        source: res.source,
+        review_status: 'Needs review',
+        notes: '',
+        uploaded_at: ts,
+        updated_at: ts,
+        audit: [{ action: 'Uploaded', at: ts, details: res.source }]
+      }, fields);
+      applyLedgerMatching(inv);
+
+      if (autoRunAiToggle.checked && rawText) {
+        try {
+          var modelKey = aiModelSelect.value || 'accurate';
+          var aiFields = await window.LocalAiExtractor.extractFieldsWithLocalAi(rawText, modelKey, setProgress);
+          if (Object.keys(aiFields).length > 0) {
+            Object.assign(inv, aiFields);
+            inv.source = 'Local AI (' + (modelKey === 'fast' ? 'SmolLM2' : 'Qwen2.5') + ')';
+            inv.audit.push({ action: 'Local AI', at: nowIso(), details: inv.source });
+            applyLedgerMatching(inv);
+          }
+        } catch (aiErr) {
+          showToast('Local AI skipped: ' + (aiErr.message || 'error'));
+        }
+      }
+
+      state.invoices.push(inv);
+      if (res.previewDataUrl) {
+        state.previewCache[id] = res.previewDataUrl;
+        await idbPut(STORE_PREVIEWS, id, res.previewDataUrl);
+      }
+      if (rawText) {
+        state.textCache[id] = rawText;
+        await idbPut(STORE_TEXT, id, rawText);
+      }
+      lastId = id;
+    }
+
+    setProgress(null);
+    saveRecords();
+    renderStats();
+    if (lastId != null) {
+      selectInvoice(lastId);
+      showToast('Processed ' + files.length + ' file(s).');
+    } else {
+      renderQueue();
+    }
+    fileInput.value = '';
+  }
+
+  async function addSampleInvoice() {
+    var sample = window.InvoiceExtractor.generateSampleInvoice();
+    var id = nextId();
+    var ts = nowIso();
+    var rawText = 'TAX INVOICE\nApex Office Supplies Pvt. Ltd.\nGSTIN: 27AAECA1234F1Z6\nInvoice No: AOS/2026-27/0148\nInvoice Date: 2026-12-10\nTaxable Value: 35000.00\nCGST @ 9%: 3150.00\nSGST @ 9%: 3150.00\nGrand Total: 41300.00';
+    var inv = Object.assign({
+      id: id,
+      original_name: sample.original_name,
+      source: sample.source,
+      review_status: 'Needs review',
+      notes: 'Synthetic demo invoice',
+      uploaded_at: ts,
+      updated_at: ts,
+      audit: [{ action: 'Sample loaded', at: ts, details: 'Demo GST invoice' }]
+    }, sample.fields);
+    applyLedgerMatching(inv);
+    state.invoices.push(inv);
+    state.previewCache[id] = sample.previewDataUrl;
+    state.textCache[id] = rawText;
+    await idbPut(STORE_PREVIEWS, id, sample.previewDataUrl);
+    await idbPut(STORE_TEXT, id, rawText);
+    saveRecords();
+    renderStats();
+    selectInvoice(id);
+    showToast('Sample invoice loaded');
+  }
+
+  fileInput.addEventListener('change', function () { handleFiles(fileInput.files); });
+  sampleBtn.addEventListener('click', addSampleInvoice);
+  emptySampleBtn.addEventListener('click', addSampleInvoice);
+
+  // Drag & drop on both left queue strip and center preview stage
+  [dropzone, previewStage].forEach(function (el) {
+    ['dragenter', 'dragover'].forEach(function (ev) {
+      el.addEventListener(ev, function (e) { e.preventDefault(); el.classList.add('is-dragover'); });
+    });
+    ['dragleave', 'drop'].forEach(function (ev) {
+      el.addEventListener(ev, function (e) { e.preventDefault(); el.classList.remove('is-dragover'); });
+    });
+    el.addEventListener('drop', function (e) { handleFiles(e.dataTransfer.files); });
+  });
+
+  // Tally ledger master handlers
+  function rematchAll() {
     state.invoices.forEach(function (inv) { applyLedgerMatching(inv); });
     saveRecords();
-    renderTable();
+    renderQueue();
     if (state.selectedId != null) {
       var cur = state.invoices.find(function (x) { return x.id === state.selectedId; });
       if (cur) {
@@ -788,6 +785,7 @@
         fCreateParty.checked = Boolean(cur.create_party_ledger);
         if (cur.ledger_name) fLedger.value = cur.ledger_name;
         updatePartyMatchBadge(cur);
+        renderValidation(cur);
       }
     }
   }
@@ -800,80 +798,111 @@
     var parsed = ext === 'xml'
       ? window.TallyLedgerEngine.parseTallyLedgersXml(text)
       : window.TallyLedgerEngine.parseTallyLedgersCsv(text);
+    closeMenus();
     if (parsed.length === 0) {
-      showToast('No ledgers found in that file');
+      showToast('No ledgers found in file');
     } else {
       state.ledgers = parsed;
       state.bridgeConnected = false;
       window.TallyLedgerEngine.saveLedgers(parsed);
       renderLedgersUI();
-      rematchAllInvoices();
+      rematchAll();
       showToast('Loaded ' + parsed.length + ' Tally ledgers');
     }
     ledgerFileInput.value = '';
   });
 
   sampleLedgersBtn.addEventListener('click', function () {
+    closeMenus();
     state.ledgers = window.TallyLedgerEngine.getSampleLedgers();
     state.bridgeConnected = false;
     window.TallyLedgerEngine.saveLedgers(state.ledgers);
     renderLedgersUI();
-    rematchAllInvoices();
-    showToast('Loaded ' + state.ledgers.length + ' sample Tally ledgers');
+    rematchAll();
+    showToast('Loaded ' + state.ledgers.length + ' sample ledgers');
   });
 
   clearLedgersBtn.addEventListener('click', function () {
+    closeMenus();
     state.ledgers = [];
     state.bridgeConnected = false;
     window.TallyLedgerEngine.saveLedgers([]);
     renderLedgersUI();
-    showToast('Cleared loaded Tally ledgers');
+    showToast('Cleared Tally ledgers');
   });
 
   connectBridgeBtn.addEventListener('click', async function () {
     connectBridgeBtn.disabled = true;
-    connectBridgeBtn.textContent = 'Connecting...';
     try {
       var ledgers = await window.TallyLedgerEngine.fetchLedgersFromBridge();
       state.ledgers = ledgers;
       state.bridgeConnected = true;
       window.TallyLedgerEngine.saveLedgers(ledgers);
+      closeMenus();
       renderLedgersUI();
-      rematchAllInvoices();
-      showToast('Connected! Loaded ' + ledgers.length + ' live ledgers from TallyPrime.');
+      rematchAll();
+      showToast('Connected! Loaded ' + ledgers.length + ' live ledgers.');
     } catch (err) {
-      showToast('Bridge not detected on 127.0.0.1:9001. Run tally-bridge/start_bridge.bat first.');
+      showToast('Bridge not running on 127.0.0.1:9001.');
     } finally {
       connectBridgeBtn.disabled = false;
-      connectBridgeBtn.textContent = 'Connect Live Bridge';
     }
+  });
+
+  // Export handlers
+  function getExportTargets() {
+    var approved = state.invoices.filter(function (i) { return i.review_status === 'Approved'; });
+    return approved.length > 0 ? approved : state.invoices;
+  }
+
+  exportXmlBtn.addEventListener('click', function () {
+    closeMenus();
+    var targets = getExportTargets();
+    if (!targets.length) return;
+    window.InvoiceExporters.exportTallyXML(targets);
+    showToast('Exported ' + targets.length + ' voucher(s) to Tally XML');
+  });
+
+  exportCsvBtn.addEventListener('click', function () {
+    closeMenus();
+    var targets = getExportTargets();
+    if (!targets.length) return;
+    window.InvoiceExporters.exportCSV(targets);
+    showToast('Exported ' + targets.length + ' invoice(s) to CSV');
   });
 
   pushLiveBtn.addEventListener('click', async function () {
+    closeMenus();
     var targets = getExportTargets();
-    if (targets.length === 0) return;
-    pushLiveBtn.disabled = true;
+    if (!targets.length) return;
     try {
       var xml = window.InvoiceExporters.buildTallyXML(targets);
       await window.TallyLedgerEngine.pushXmlToBridge(undefined, xml);
-      showToast('Pushed ' + targets.length + ' voucher(s) directly to TallyPrime!');
+      showToast('Pushed ' + targets.length + ' voucher(s) to TallyPrime');
     } catch (err) {
       showToast('Live push failed: ' + err.message);
-    } finally {
-      pushLiveBtn.disabled = false;
     }
   });
 
-  if (topAiModelSelect && aiModelSelect) {
-    topAiModelSelect.addEventListener('change', function () { aiModelSelect.value = topAiModelSelect.value; });
-    aiModelSelect.addEventListener('change', function () { topAiModelSelect.value = aiModelSelect.value; });
-  }
+  clearAllBtn.addEventListener('click', async function () {
+    closeMenus();
+    if (!confirm('Clear all saved invoices from this browser?')) return;
+    state.invoices = [];
+    await idbClearAll();
+    saveRecords();
+    clearSelectionUI();
+    renderStats();
+    renderQueue();
+    showToast('Cleared all invoices');
+  });
 
+  // Local AI button
   runAiBtn.addEventListener('click', async function () {
     var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });
     if (!inv) return;
-    if (!inv.raw_text) {
-      showToast('Re-upload this file to run Local AI extraction.');
+    var rawText = state.textCache[inv.id] || inv.raw_text || await idbGet(STORE_TEXT, inv.id);
+    if (!rawText) {
+      showToast('Re-upload this invoice to run Local AI.');
       return;
     }
     var modelKey = aiModelSelect.value || 'accurate';
@@ -881,35 +910,29 @@
     aiModelSelect.disabled = true;
     runAiBtn.textContent = 'Running...';
     aiProgressWrap.hidden = false;
-    aiProgressBar.style.width = '5%';
-    aiProgressLabel.textContent = 'Preparing Local AI...';
-
+    aiProgressBar.style.width = '6%';
+    aiProgressLabel.textContent = 'Starting Local AI...';
     try {
-      var aiFields = await window.LocalAiExtractor.extractFieldsWithLocalAi(
-        inv.raw_text,
-        modelKey,
-        function (pct, msg) {
-          aiProgressBar.style.width = Math.max(0, Math.min(100, pct)) + '%';
-          aiProgressLabel.textContent = msg;
-        }
-      );
+      var aiFields = await window.LocalAiExtractor.extractFieldsWithLocalAi(rawText, modelKey, function (pct, msg) {
+        aiProgressBar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+        aiProgressLabel.textContent = msg;
+      });
       var count = Object.keys(aiFields).length;
       if (count === 0) {
-        showToast('Local AI could not extract fields from this text.');
+        showToast('Local AI found no clear fields.');
       } else {
         Object.assign(inv, aiFields);
-        inv.source = 'Local AI (' + (modelKey === 'fast' ? 'SmolLM2-360M' : 'Qwen2.5-0.5B') + ')';
-        inv.updated_at = nowIso();
+        inv.source = 'Local AI (' + (modelKey === 'fast' ? 'SmolLM2' : 'Qwen2.5') + ')';
         inv.audit = inv.audit || [];
-        inv.audit.push({ action: 'Local AI extraction', at: nowIso(), details: inv.source + ', updated ' + count + ' field(s)' });
+        inv.audit.push({ action: 'Local AI', at: nowIso(), details: inv.source + ', ' + count + ' field(s)' });
         applyLedgerMatching(inv);
         saveRecords();
         selectInvoice(inv.id);
-        showToast('Local AI updated ' + count + ' field(s). Please review.');
+        showToast('Local AI updated ' + count + ' field(s)');
       }
     } catch (err) {
-      aiProgressLabel.textContent = err.message || 'Local AI failed.';
-      showToast(err.message || 'Local AI failed.');
+      aiProgressLabel.textContent = err.message || 'Local AI failed';
+      showToast(err.message || 'Local AI failed');
     } finally {
       runAiBtn.disabled = false;
       aiModelSelect.disabled = false;
@@ -918,9 +941,20 @@
     }
   });
 
+  themeBtn.addEventListener('click', function () {
+    var cur = document.documentElement.getAttribute('data-theme') || 'light';
+    var next = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('inv-theme', next); } catch (e) {}
+  });
+
+  // Boot
   state.ledgers = window.TallyLedgerEngine.loadLedgers();
   loadRecords();
   renderLedgersUI();
   renderStats();
-  renderTable();
+  renderQueue();
+  if (state.invoices.length > 0) {
+    selectInvoice(state.invoices[state.invoices.length - 1].id);
+  }
 })();
