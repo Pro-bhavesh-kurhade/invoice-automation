@@ -121,6 +121,17 @@
         <input id="fileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" multiple hidden />
         <button class="btn btn-secondary" id="sampleBtn" type="button">Try Sample Invoice</button>
       </div>
+      <div class="upload-ai-row">
+        <span class="upload-ai-label">Optional Local AI (100% offline):</span>
+        <select id="topAiModelSelect" aria-label="Default Local AI model">
+          <option value="accurate">Accurate (Qwen2.5-0.5B, ~350 MB)</option>
+          <option value="fast">Fast (SmolLM2-360M, ~220 MB)</option>
+        </select>
+        <label class="checkbox-row" style="margin-top:0">
+          <input id="autoRunAiToggle" type="checkbox" />
+          <span>Auto-run Local AI after upload</span>
+        </label>
+      </div>
       <div class="progress-wrap" id="progressWrap" hidden>
         <div class="progress-label" id="progressLabel">Processing...</div>
         <div class="progress-track"><div class="progress-bar" id="progressBar" style="width:0%"></div></div>

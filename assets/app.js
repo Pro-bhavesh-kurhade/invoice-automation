@@ -166,6 +166,8 @@
   var clearLedgersBtn = document.getElementById('clearLedgersBtn');
   var pushLiveBtn = document.getElementById('pushLiveBtn');
   var aiModelSelect = document.getElementById('aiModelSelect');
+  var topAiModelSelect = document.getElementById('topAiModelSelect');
+  var autoRunAiToggle = document.getElementById('autoRunAiToggle');
   var runAiBtn = document.getElementById('runAiBtn');
   var aiProgressWrap = document.getElementById('aiProgressWrap');
   var aiProgressLabel = document.getElementById('aiProgressLabel');
@@ -595,6 +597,22 @@
       }, fields);
       applyLedgerMatching(inv);
 
+      // If user enabled "Auto-run Local AI after upload", run it right away
+      if (autoRunAiToggle && autoRunAiToggle.checked && inv.raw_text) {
+        try {
+          var modelKey = (topAiModelSelect && topAiModelSelect.value) || 'accurate';
+          var aiFields = await window.LocalAiExtractor.extractFieldsWithLocalAi(inv.raw_text, modelKey, setProgress);
+          if (Object.keys(aiFields).length > 0) {
+            Object.assign(inv, aiFields);
+            inv.source = 'Local AI (' + (modelKey === 'fast' ? 'SmolLM2-360M' : 'Qwen2.5-0.5B') + ')';
+            inv.audit.push({ action: 'Local AI extraction', at: nowIso(), details: inv.source });
+            applyLedgerMatching(inv);
+          }
+        } catch (aiErr) {
+          showToast('Local AI skipped: ' + (aiErr.message || 'error'));
+        }
+      }
+
       state.invoices.push(inv);
       if (res.previewDataUrl) {
         await savePreview(id, res.previewDataUrl);
@@ -845,6 +863,11 @@
       pushLiveBtn.disabled = false;
     }
   });
+
+  if (topAiModelSelect && aiModelSelect) {
+    topAiModelSelect.addEventListener('change', function () { aiModelSelect.value = topAiModelSelect.value; });
+    aiModelSelect.addEventListener('change', function () { topAiModelSelect.value = aiModelSelect.value; });
+  }
 
   runAiBtn.addEventListener('click', async function () {
     var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });

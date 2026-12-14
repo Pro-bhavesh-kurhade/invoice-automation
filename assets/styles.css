@@ -136,6 +136,28 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline: none; }
 .upload-panel h2 { margin: 8px 0 4px; font-size: 16.5px; font-weight: 600; }
 .upload-panel p { margin: 0 0 14px; font-size: 13.5px; color: var(--text-secondary); }
 .upload-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.upload-ai-row {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.upload-ai-row select {
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+.upload-ai-label { font-weight: 600; color: var(--text); }
 .upload-icon { color: var(--accent); }
 
 .progress-wrap { margin-top: 16px; max-width: 440px; margin-inline: auto; text-align: left; }
