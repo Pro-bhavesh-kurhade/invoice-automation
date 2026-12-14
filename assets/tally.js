@@ -184,10 +184,10 @@
 
   function getSampleLedgers() {
     return [
-      { name: 'Apex Office Supplies Pvt. Ltd.', parent: 'Sundry Creditors', gstin: '27AAECA1234F1Z5', state: 'Maharashtra' },
-      { name: 'Mehta Logistics & Transport', parent: 'Sundry Creditors', gstin: '27AABCM9876K1Z2', state: 'Maharashtra' },
-      { name: 'Shree Ganesh Electricals', parent: 'Sundry Creditors', gstin: '27AADCS5544B1Z9', state: 'Maharashtra' },
-      { name: 'Acme Tech Solutions', parent: 'Sundry Debtors', gstin: '29AABCA4321D1Z8', state: 'Karnataka' },
+      { name: 'Apex Office Supplies Pvt. Ltd.', parent: 'Sundry Creditors', gstin: '27AAECA1234F1Z6', state: 'Maharashtra' },
+      { name: 'Mehta Logistics & Transport', parent: 'Sundry Creditors', gstin: '27AABCM9876K1ZQ', state: 'Maharashtra' },
+      { name: 'Shree Ganesh Electricals', parent: 'Sundry Creditors', gstin: '27AADCS5544B1ZK', state: 'Maharashtra' },
+      { name: 'Acme Tech Solutions', parent: 'Sundry Debtors', gstin: '29AABCA4321D1Z7', state: 'Karnataka' },
       { name: 'Printing & Stationery Expenses', parent: 'Indirect Expenses', gstin: '', state: '' },
       { name: 'Freight & Cartage Inward', parent: 'Direct Expenses', gstin: '', state: '' },
       { name: 'Repairs & Maintenance', parent: 'Indirect Expenses', gstin: '', state: '' },

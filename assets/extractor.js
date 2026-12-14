@@ -108,9 +108,38 @@
   // Indian GSTIN format: 2 digits + 5 uppercase + 4 digits + 1 uppercase + 1 alphanumeric + Z + 1 alphanumeric
   var GSTIN_RE = /\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/g;
 
+  var GST_STATES = {
+    '01': 'Jammu & Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh',
+    '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh',
+    '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur',
+    '15': 'Mizoram', '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal',
+    '20': 'Jharkhand', '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat',
+    '26': 'Dadra & Nagar Haveli and Daman & Diu', '27': 'Maharashtra', '29': 'Karnataka', '30': 'Goa',
+    '31': 'Lakshadweep', '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry',
+    '35': 'Andaman & Nicobar Islands', '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh'
+  };
+
+  var GSTIN_ALPHA = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
   function isValidGstinFormat(val) {
     if (!val) return false;
     return /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(val.trim().toUpperCase());
+  }
+
+  // Official Indian GSTIN Mod-36 checksum validation (catches OCR typos like O/0 or S/5)
+  function verifyGstinChecksum(val) {
+    var g = String(val || '').trim().toUpperCase();
+    if (!isValidGstinFormat(g)) return false;
+    var sum = 0;
+    for (var i = 0; i < 14; i++) {
+      var digit = GSTIN_ALPHA.indexOf(g[i]);
+      if (digit < 0) return false;
+      var factor = (i % 2 === 0) ? 1 : 2;
+      var prod = digit * factor;
+      sum += Math.floor(prod / 36) + (prod % 36);
+    }
+    var expected = GSTIN_ALPHA[(36 - (sum % 36)) % 36];
+    return g[14] === expected;
   }
 
   function parseInvoiceText(text) {
@@ -287,10 +316,38 @@
 
     if (inv.gstin && !isValidGstinFormat(inv.gstin)) {
       issues.push({ field: 'gstin', level: 'error', msg: 'GSTIN format looks invalid (expected 15-character Indian GSTIN).' });
+    } else if (inv.gstin && !verifyGstinChecksum(inv.gstin)) {
+      issues.push({ field: 'gstin', level: 'warn', msg: 'GSTIN checksum mismatch (possible OCR typo like O/0 or S/5). Verify against the PDF.' });
     } else if (!inv.gstin) {
       issues.push({ field: 'gstin', level: 'warn', msg: 'GSTIN is blank (required for B2B GST credit).' });
     } else if (isOcr) {
       issues.push({ field: 'gstin', level: 'warn', msg: 'Read via OCR - verify 15-char GSTIN.' });
+    }
+
+    // Seller vs Buyer state-code cross-check against GST Split Mode (CGST+SGST vs IGST)
+    if (inv.gstin && Array.isArray(inv.all_gstins) && inv.all_gstins.length > 1) {
+      var sellerG = inv.gstin.trim().toUpperCase();
+      var buyerG = inv.all_gstins.find(function (g) { return g.toUpperCase() !== sellerG; });
+      if (buyerG && isValidGstinFormat(sellerG) && isValidGstinFormat(buyerG)) {
+        var sCode = sellerG.slice(0, 2);
+        var bCode = buyerG.slice(0, 2);
+        var sName = GST_STATES[sCode] || ('State ' + sCode);
+        var bName = GST_STATES[bCode] || ('State ' + bCode);
+        var mode = inv.tax_mode || 'CGST+SGST';
+        if (sCode !== bCode && mode === 'CGST+SGST') {
+          issues.push({
+            field: 'tax_mode',
+            level: 'error',
+            msg: 'Inter-state (' + sName + ' ' + sCode + ' -> ' + bName + ' ' + bCode + '): usually IGST, not CGST + SGST.'
+          });
+        } else if (sCode === bCode && mode === 'IGST') {
+          issues.push({
+            field: 'tax_mode',
+            level: 'warn',
+            msg: 'Intra-state (' + sName + ' ' + sCode + '): usually CGST + SGST, not IGST.'
+          });
+        }
+      }
     }
 
     var taxable = parseFloat(inv.taxable_value || 0);
@@ -364,7 +421,7 @@
     ctx.font = '18px Inter, Arial, sans-serif';
     ctx.fillStyle = '#4A4A52';
     ctx.fillText('Unit 402, Wagle Industrial Estate, Thane (W), Maharashtra 400604', 68, 256);
-    ctx.fillText('GSTIN: 27AAECA1234F1Z5', 68, 286);
+    ctx.fillText('GSTIN: 27AAECA1234F1Z6', 68, 286);
 
     ctx.fillStyle = '#18181B';
     ctx.font = 'bold 18px Inter, Arial, sans-serif';
@@ -453,7 +510,8 @@
       fields: {
         doc_type: 'Purchase',
         party_name: 'Apex Office Supplies Pvt. Ltd.',
-        gstin: '27AAECA1234F1Z5',
+        gstin: '27AAECA1234F1Z6',
+        all_gstins: ['27AAECA1234F1Z6'],
         invoice_number: 'AOS/2026-27/0148',
         invoice_date: '2026-12-10',
         taxable_value: '35000.00',
@@ -470,6 +528,7 @@
     extractFromImage: extractFromImage,
     parseInvoiceText: parseInvoiceText,
     isValidGstinFormat: isValidGstinFormat,
+    verifyGstinChecksum: verifyGstinChecksum,
     validateInvoice: validateInvoice,
     generateSampleInvoice: generateSampleInvoice
   };

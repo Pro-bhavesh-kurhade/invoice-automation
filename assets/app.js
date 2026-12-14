@@ -319,6 +319,7 @@
     gstin: fGstin,
     invoice_number: fInvNo,
     invoice_date: fInvDate,
+    tax_mode: fTaxMode,
     taxable_value: fTaxable,
     tax_amount: fTax,
     invoice_total: fTotal,
@@ -508,9 +509,10 @@
   });
 
   // Live re-highlight while user edits any field
-  [fParty, fGstin, fInvNo, fInvDate, fTaxable, fTax, fTotal, fPartyLedger].forEach(function (inp) {
+  [fParty, fGstin, fInvNo, fInvDate, fTaxMode, fTaxable, fTax, fTotal, fPartyLedger].forEach(function (inp) {
     if (!inp) return;
-    inp.addEventListener('input', function () {
+    var evtName = inp.tagName === 'SELECT' ? 'change' : 'input';
+    inp.addEventListener(evtName, function () {
       var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });
       if (!inv) return;
       var draft = Object.assign({}, inv, {
@@ -518,6 +520,7 @@
         gstin: fGstin.value.trim().toUpperCase(),
         invoice_number: fInvNo.value.trim(),
         invoice_date: fInvDate.value,
+        tax_mode: fTaxMode.value,
         taxable_value: fTaxable.value,
         tax_amount: fTax.value,
         invoice_total: fTotal.value,
