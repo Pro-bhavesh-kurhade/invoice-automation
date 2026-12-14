@@ -109,7 +109,32 @@
       if (v === null || v === undefined) return;
       var s = String(v).trim();
       if (!s) return;
-      if (k === 'gstin') s = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (k === 'gstin') {
+        s = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        // Position 14 (index 13) of every Indian GSTIN is always 'Z'; fix common OCR/AI misread '2' -> 'Z'
+        if (s.length === 15 && s[13] === '2') {
+          s = s.slice(0, 13) + 'Z' + s[14];
+        }
+        // Reject invalid GSTIN so AI never overwrites a valid extracted GSTIN
+        if (window.InvoiceExtractor && !window.InvoiceExtractor.isValidGstinFormat(s)) return;
+      }
+      if (k === 'invoice_date') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+          var p = s.split(/[\/\-\.]/);
+          if (p.length === 3) {
+            var day = p[0].padStart(2, '0');
+            var mon = p[1].padStart(2, '0');
+            var yr = p[2].length === 2 ? '20' + p[2] : p[2];
+            if (yr.length === 4 && parseInt(mon, 10) >= 1 && parseInt(mon, 10) <= 12) {
+              s = yr + '-' + mon + '-' + day;
+            } else {
+              return;
+            }
+          } else {
+            return;
+          }
+        }
+      }
       if (k === 'taxable_value' || k === 'tax_amount' || k === 'invoice_total') {
         var num = parseFloat(s.replace(/[,₹\s]/g, '').replace(/Rs\.?/gi, ''));
         if (isNaN(num) || num < 0) return;
