@@ -1,0 +1,538 @@
+(function () {
+  var STORAGE_KEY = 'invoicedesk_v1_records';
+  var DB_NAME = 'invoicedesk_files';
+  var STORE_NAME = 'previews';
+
+  var state = {
+    invoices: [],
+    selectedId: null,
+    previewCache: {}
+  };
+
+  // IndexedDB for storing preview images privately in browser without hitting localStorage 5MB limit
+  function openIdb() {
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = function () {
+        if (!req.result.objectStoreNames.contains(STORE_NAME)) {
+          req.result.createObjectStore(STORE_NAME);
+        }
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+
+  async function savePreview(id, dataUrl) {
+    state.previewCache[id] = dataUrl;
+    try {
+      var db = await openIdb();
+      await new Promise(function (resolve, reject) {
+        var tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(dataUrl, String(id));
+        tx.oncomplete = resolve;
+        tx.onerror = reject;
+      });
+    } catch (e) {}
+  }
+
+  async function loadPreview(id) {
+    if (state.previewCache[id]) return state.previewCache[id];
+    try {
+      var db = await openIdb();
+      var res = await new Promise(function (resolve) {
+        var tx = db.transaction(STORE_NAME, 'readonly');
+        var r = tx.objectStore(STORE_NAME).get(String(id));
+        r.onsuccess = function () { resolve(r.result || ''); };
+        r.onerror = function () { resolve(''); };
+      });
+      if (res) state.previewCache[id] = res;
+      return res;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  async function deletePreview(id) {
+    delete state.previewCache[id];
+    try {
+      var db = await openIdb();
+      await new Promise(function (resolve) {
+        var tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete(String(id));
+        tx.oncomplete = resolve;
+        tx.onerror = resolve;
+      });
+    } catch (e) {}
+  }
+
+  async function clearPreviews() {
+    state.previewCache = {};
+    try {
+      var db = await openIdb();
+      await new Promise(function (resolve) {
+        var tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).clear();
+        tx.oncomplete = resolve;
+        tx.onerror = resolve;
+      });
+    } catch (e) {}
+  }
+
+  function loadRecords() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      state.invoices = raw ? JSON.parse(raw) : [];
+    } catch (e) {
+      state.invoices = [];
+    }
+  }
+
+  function saveRecords() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.invoices));
+    } catch (e) {}
+  }
+
+  function nowIso() {
+    return new Date().toISOString().replace('T', ' ').slice(0, 19);
+  }
+
+  function nextId() {
+    return state.invoices.reduce(function (max, inv) { return Math.max(max, inv.id); }, 0) + 1;
+  }
+
+  function fmtInr(num) {
+    var n = parseFloat(num || 0);
+    if (isNaN(n)) return '0';
+    return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  }
+
+  // DOM refs
+  var statTotal = document.getElementById('statTotal');
+  var statReview = document.getElementById('statReview');
+  var statApproved = document.getElementById('statApproved');
+  var statValue = document.getElementById('statValue');
+  var tableWrap = document.getElementById('tableWrap');
+  var dropzone = document.getElementById('dropzone');
+  var fileInput = document.getElementById('fileInput');
+  var sampleBtn = document.getElementById('sampleBtn');
+  var topSampleBtn = document.getElementById('topSampleBtn');
+  var progressWrap = document.getElementById('progressWrap');
+  var progressLabel = document.getElementById('progressLabel');
+  var progressBar = document.getElementById('progressBar');
+  var exportXmlBtn = document.getElementById('exportXmlBtn');
+  var exportCsvBtn = document.getElementById('exportCsvBtn');
+  var clearAllBtn = document.getElementById('clearAllBtn');
+  var workspace = document.getElementById('workspace');
+  var workspaceHeading = document.getElementById('workspace-heading');
+  var previewBox = document.getElementById('previewBox');
+  var previewMeta = document.getElementById('previewMeta');
+  var validationAlerts = document.getElementById('validationAlerts');
+  var reviewForm = document.getElementById('reviewForm');
+  var auditList = document.getElementById('auditList');
+  var deleteInvBtn = document.getElementById('deleteInvBtn');
+  var closeWorkspaceBtn = document.getElementById('closeWorkspaceBtn');
+  var approveBtn = document.getElementById('approveBtn');
+  var themeBtn = document.getElementById('themeBtn');
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+
+  var fDocType = document.getElementById('fDocType');
+  var fStatus = document.getElementById('fStatus');
+  var fParty = document.getElementById('fParty');
+  var fGstin = document.getElementById('fGstin');
+  var fInvNo = document.getElementById('fInvNo');
+  var fInvDate = document.getElementById('fInvDate');
+  var fTaxMode = document.getElementById('fTaxMode');
+  var fTaxable = document.getElementById('fTaxable');
+  var fTax = document.getElementById('fTax');
+  var fTotal = document.getElementById('fTotal');
+  var fLedger = document.getElementById('fLedger');
+  var fNotes = document.getElementById('fNotes');
+
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.hidden = true; }, 2400);
+  }
+
+  function setProgress(pct, label) {
+    if (pct === null) {
+      progressWrap.hidden = true;
+      return;
+    }
+    progressWrap.hidden = false;
+    progressBar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    progressLabel.textContent = label || 'Processing...';
+  }
+
+  function badgeClass(status) {
+    if (status === 'Approved') return 'badge badge-approved';
+    if (status === 'Rejected') return 'badge badge-rejected';
+    return 'badge badge-review';
+  }
+
+  function renderStats() {
+    var total = state.invoices.length;
+    var approved = state.invoices.filter(function (i) { return i.review_status === 'Approved'; });
+    var review = total - approved.length;
+    var value = approved.reduce(function (sum, i) { return sum + (parseFloat(i.invoice_total || 0) || 0); }, 0);
+
+    statTotal.textContent = total;
+    statReview.textContent = review;
+    statApproved.textContent = approved.length;
+    statValue.textContent = fmtInr(value);
+
+    var hasAny = total > 0;
+    exportXmlBtn.disabled = !hasAny;
+    exportCsvBtn.disabled = !hasAny;
+    clearAllBtn.disabled = !hasAny;
+  }
+
+  function renderTable() {
+    if (state.invoices.length === 0) {
+      tableWrap.innerHTML = '<div class="empty-table">No invoices yet. Upload a PDF/image above or click <strong>Try Sample Invoice</strong> to test the full flow.</div>';
+      return;
+    }
+
+    var table = document.createElement('table');
+    table.innerHTML =
+      '<thead><tr>' +
+      '<th>#</th><th>Party / File</th><th>GSTIN</th><th>Invoice No.</th><th>Date</th><th>Total (INR)</th><th>Status</th><th></th>' +
+      '</tr></thead>';
+    var tbody = document.createElement('tbody');
+
+    state.invoices.slice().reverse().forEach(function (inv) {
+      var tr = document.createElement('tr');
+      if (inv.id === state.selectedId) tr.className = 'is-selected';
+
+      var issues = window.InvoiceExtractor.validateInvoice(inv, state.invoices);
+      var hasErr = issues.some(function (x) { return x.level === 'error'; });
+
+      var tdId = document.createElement('td');
+      tdId.className = 'mono';
+      tdId.textContent = inv.id;
+
+      var tdParty = document.createElement('td');
+      var strong = document.createElement('strong');
+      strong.textContent = inv.party_name || inv.original_name;
+      tdParty.appendChild(strong);
+      if (inv.party_name) {
+        var sub = document.createElement('div');
+        sub.style.fontSize = '12px';
+        sub.style.color = 'var(--text-muted)';
+        sub.textContent = inv.original_name;
+        tdParty.appendChild(sub);
+      }
+
+      var tdGstin = document.createElement('td');
+      tdGstin.className = 'mono';
+      tdGstin.textContent = inv.gstin || '-';
+
+      var tdNo = document.createElement('td');
+      tdNo.className = 'mono';
+      tdNo.textContent = inv.invoice_number || '-';
+
+      var tdDate = document.createElement('td');
+      tdDate.className = 'mono';
+      tdDate.textContent = inv.invoice_date || '-';
+
+      var tdTotal = document.createElement('td');
+      tdTotal.className = 'mono';
+      tdTotal.textContent = inv.invoice_total ? fmtInr(inv.invoice_total) : '-';
+
+      var tdStatus = document.createElement('td');
+      var b = document.createElement('span');
+      b.className = badgeClass(inv.review_status);
+      b.textContent = inv.review_status + (hasErr ? ' !' : '');
+      tdStatus.appendChild(b);
+
+      var tdAct = document.createElement('td');
+      var openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'btn btn-secondary btn-sm';
+      openBtn.textContent = 'Review';
+      openBtn.addEventListener('click', function () { selectInvoice(inv.id); });
+      tdAct.appendChild(openBtn);
+
+      tr.append(tdId, tdParty, tdGstin, tdNo, tdDate, tdTotal, tdStatus, tdAct);
+      tbody.appendChild(tr);
+    });
+
+    table.appendChild(tbody);
+    tableWrap.innerHTML = '';
+    tableWrap.appendChild(table);
+  }
+
+  function renderValidationAlerts(inv) {
+    var issues = window.InvoiceExtractor.validateInvoice(inv, state.invoices);
+    validationAlerts.innerHTML = '';
+    if (issues.length === 0) {
+      var ok = document.createElement('div');
+      ok.className = 'alert alert-ok';
+      ok.textContent = 'All checks passed: GSTIN format, invoice fields, math, and duplicate check look clean.';
+      validationAlerts.appendChild(ok);
+      return;
+    }
+    issues.forEach(function (iss) {
+      var d = document.createElement('div');
+      d.className = 'alert ' + (iss.level === 'error' ? 'alert-error' : 'alert-warn');
+      d.textContent = iss.msg;
+      validationAlerts.appendChild(d);
+    });
+  }
+
+  function renderAudit(inv) {
+    auditList.innerHTML = '<h3>Audit Log</h3>';
+    (inv.audit || []).slice().reverse().forEach(function (a) {
+      var div = document.createElement('div');
+      div.className = 'audit-item';
+      div.innerHTML = '<strong>' + a.action + '</strong> (' + a.at + ')' + (a.details ? ' - ' + a.details : '');
+      auditList.appendChild(div);
+    });
+  }
+
+  async function selectInvoice(id) {
+    var inv = state.invoices.find(function (x) { return x.id === id; });
+    if (!inv) return;
+    state.selectedId = id;
+    workspace.hidden = false;
+    workspaceHeading.textContent = 'Review Invoice #' + inv.id + ' (' + inv.original_name + ')';
+
+    fDocType.value = inv.doc_type || 'Purchase';
+    fStatus.value = inv.review_status || 'Needs review';
+    fParty.value = inv.party_name || '';
+    fGstin.value = inv.gstin || '';
+    fInvNo.value = inv.invoice_number || '';
+    fInvDate.value = inv.invoice_date || '';
+    fTaxMode.value = inv.tax_mode || 'CGST+SGST';
+    fTaxable.value = inv.taxable_value || '';
+    fTax.value = inv.tax_amount || '';
+    fTotal.value = inv.invoice_total || '';
+    fLedger.value = inv.ledger_name || '';
+    fNotes.value = inv.notes || '';
+
+    renderValidationAlerts(inv);
+    renderAudit(inv);
+    renderTable();
+
+    previewBox.innerHTML = '<div style="padding:20px;color:var(--text-muted);font-size:13px">Loading preview...</div>';
+    var dataUrl = await loadPreview(id);
+    if (dataUrl) {
+      var img = document.createElement('img');
+      img.src = dataUrl;
+      img.alt = 'Preview of ' + inv.original_name;
+      previewBox.innerHTML = '';
+      previewBox.appendChild(img);
+    } else {
+      previewBox.innerHTML = '<div style="padding:20px;color:var(--text-muted);font-size:13px">No preview available for this record.</div>';
+    }
+    previewMeta.textContent = 'Extraction source: ' + (inv.source || 'Manual') + ' | Uploaded: ' + inv.uploaded_at;
+    workspace.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function readFormIntoInvoice(inv) {
+    inv.doc_type = fDocType.value;
+    inv.review_status = fStatus.value;
+    inv.party_name = fParty.value.trim();
+    inv.gstin = fGstin.value.trim().toUpperCase();
+    inv.invoice_number = fInvNo.value.trim();
+    inv.invoice_date = fInvDate.value;
+    inv.tax_mode = fTaxMode.value;
+    inv.taxable_value = fTaxable.value;
+    inv.tax_amount = fTax.value;
+    inv.invoice_total = fTotal.value;
+    inv.ledger_name = fLedger.value.trim();
+    inv.notes = fNotes.value.trim();
+    inv.updated_at = nowIso();
+  }
+
+  function saveCurrent(forcedStatus) {
+    var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });
+    if (!inv) return;
+    if (forcedStatus) fStatus.value = forcedStatus;
+    readFormIntoInvoice(inv);
+    inv.audit = inv.audit || [];
+    inv.audit.push({ action: forcedStatus === 'Approved' ? 'Approved' : 'Saved', at: nowIso(), details: 'Status: ' + inv.review_status });
+    saveRecords();
+    renderStats();
+    renderTable();
+    renderValidationAlerts(inv);
+    renderAudit(inv);
+    showToast(forcedStatus === 'Approved' ? 'Invoice approved and saved' : 'Changes saved');
+  }
+
+  reviewForm.addEventListener('submit', function (e) {
+    e.preventDefault();
+    saveCurrent();
+  });
+
+  approveBtn.addEventListener('click', function () {
+    saveCurrent('Approved');
+  });
+
+  closeWorkspaceBtn.addEventListener('click', function () {
+    state.selectedId = null;
+    workspace.hidden = true;
+    renderTable();
+  });
+
+  deleteInvBtn.addEventListener('click', async function () {
+    if (state.selectedId == null) return;
+    var id = state.selectedId;
+    state.invoices = state.invoices.filter(function (x) { return x.id !== id; });
+    await deletePreview(id);
+    saveRecords();
+    state.selectedId = null;
+    workspace.hidden = true;
+    renderStats();
+    renderTable();
+    showToast('Invoice deleted');
+  });
+
+  async function handleFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (files.length === 0) return;
+
+    var addedId = null;
+    for (var i = 0; i < files.length; i++) {
+      var file = files[i];
+      var ext = (file.name.split('.').pop() || '').toLowerCase();
+      if (['pdf', 'png', 'jpg', 'jpeg', 'webp'].indexOf(ext) === -1) {
+        showToast('Skipped unsupported file: ' + file.name);
+        continue;
+      }
+
+      setProgress(10, 'Processing ' + file.name + ' (' + (i + 1) + '/' + files.length + ')...');
+      var res;
+      try {
+        if (ext === 'pdf') {
+          res = await window.InvoiceExtractor.extractFromPdf(file, setProgress);
+        } else {
+          res = await window.InvoiceExtractor.extractFromImage(file, setProgress);
+        }
+      } catch (err) {
+        res = { text: '', previewDataUrl: '', source: 'Manual (extraction skipped)' };
+      }
+
+      var fields = window.InvoiceExtractor.parseInvoiceText(res.text);
+      var id = nextId();
+      var ts = nowIso();
+      var inv = Object.assign({
+        id: id,
+        original_name: file.name,
+        source: res.source,
+        review_status: 'Needs review',
+        notes: '',
+        uploaded_at: ts,
+        updated_at: ts,
+        audit: [{ action: 'Uploaded', at: ts, details: res.source }]
+      }, fields);
+
+      state.invoices.push(inv);
+      if (res.previewDataUrl) {
+        await savePreview(id, res.previewDataUrl);
+      }
+      addedId = id;
+    }
+
+    setProgress(null);
+    saveRecords();
+    renderStats();
+    renderTable();
+    if (addedId != null) {
+      selectInvoice(addedId);
+      showToast('Extraction complete. Please verify fields.');
+    }
+    fileInput.value = '';
+  }
+
+  async function addSampleInvoice() {
+    var sample = window.InvoiceExtractor.generateSampleInvoice();
+    var id = nextId();
+    var ts = nowIso();
+    var inv = Object.assign({
+      id: id,
+      original_name: sample.original_name,
+      source: sample.source,
+      review_status: 'Needs review',
+      notes: 'Synthetic demo invoice',
+      uploaded_at: ts,
+      updated_at: ts,
+      audit: [{ action: 'Sample loaded', at: ts, details: 'Auto-populated synthetic GST invoice' }]
+    }, sample.fields);
+
+    state.invoices.push(inv);
+    await savePreview(id, sample.previewDataUrl);
+    saveRecords();
+    renderStats();
+    renderTable();
+    selectInvoice(id);
+    showToast('Sample GST invoice loaded');
+  }
+
+  fileInput.addEventListener('change', function () { handleFiles(fileInput.files); });
+  sampleBtn.addEventListener('click', addSampleInvoice);
+  topSampleBtn.addEventListener('click', addSampleInvoice);
+
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    dropzone.addEventListener(ev, function (e) {
+      e.preventDefault();
+      dropzone.classList.add('is-dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach(function (ev) {
+    dropzone.addEventListener(ev, function (e) {
+      e.preventDefault();
+      dropzone.classList.remove('is-dragover');
+    });
+  });
+  dropzone.addEventListener('drop', function (e) {
+    handleFiles(e.dataTransfer.files);
+  });
+
+  function getExportTargets() {
+    var approved = state.invoices.filter(function (i) { return i.review_status === 'Approved'; });
+    if (approved.length > 0) return approved;
+    return state.invoices;
+  }
+
+  exportXmlBtn.addEventListener('click', function () {
+    var targets = getExportTargets();
+    if (targets.length === 0) return;
+    window.InvoiceExporters.exportTallyXML(targets);
+    showToast('Exported ' + targets.length + ' voucher(s) to Tally XML');
+  });
+
+  exportCsvBtn.addEventListener('click', function () {
+    var targets = getExportTargets();
+    if (targets.length === 0) return;
+    window.InvoiceExporters.exportCSV(targets);
+    showToast('Exported ' + targets.length + ' invoice(s) to CSV');
+  });
+
+  clearAllBtn.addEventListener('click', async function () {
+    if (!confirm('Clear all saved invoices from this browser?')) return;
+    state.invoices = [];
+    state.selectedId = null;
+    await clearPreviews();
+    saveRecords();
+    workspace.hidden = true;
+    renderStats();
+    renderTable();
+    showToast('Cleared all invoices');
+  });
+
+  themeBtn.addEventListener('click', function () {
+    var cur = document.documentElement.getAttribute('data-theme') || 'light';
+    var next = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('inv-theme', next); } catch (e) {}
+  });
+
+  loadRecords();
+  renderStats();
+  renderTable();
+})();

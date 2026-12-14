@@ -1,0 +1,424 @@
+(function () {
+  var PDFJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+  var PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  var TESS_CDN = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+
+  var loaded = {};
+  function loadScript(src) {
+    if (loaded[src]) return loaded[src];
+    loaded[src] = new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.onload = resolve;
+      s.onerror = function () { reject(new Error('Could not load ' + src)); };
+      document.head.appendChild(s);
+    });
+    return loaded[src];
+  }
+
+  async function ensurePdfJs() {
+    await loadScript(PDFJS_CDN);
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+    return window.pdfjsLib;
+  }
+
+  async function ensureTesseract() {
+    await loadScript(TESS_CDN);
+    return window.Tesseract;
+  }
+
+  // Extract text + preview PNG dataURL from a PDF file using PDF.js
+  async function extractFromPdf(file, onProgress) {
+    onProgress && onProgress(10, 'Loading PDF reader...');
+    var pdfjs = await ensurePdfJs();
+    var buf = await file.arrayBuffer();
+    var pdf = await pdfjs.getDocument({ data: buf }).promise;
+
+    var fullText = '';
+    var previewDataUrl = '';
+
+    for (var i = 1; i <= Math.min(pdf.numPages, 3); i++) {
+      onProgress && onProgress(20 + i * 12, 'Reading PDF page ' + i + ' of ' + pdf.numPages + '...');
+      var page = await pdf.getPage(i);
+      var tc = await page.getTextContent();
+      fullText += tc.items.map(function (it) { return it.str; }).join(' ') + '\n';
+
+      if (i === 1) {
+        var viewport = page.getViewport({ scale: 1.5 });
+        var canvas = document.createElement('canvas');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
+        previewDataUrl = canvas.toDataURL('image/png');
+      }
+    }
+
+    // If scanned PDF has very little selectable text, fall back to OCR on page 1
+    if (fullText.trim().length < 40 && previewDataUrl) {
+      onProgress && onProgress(55, 'Scanned PDF detected, running OCR...');
+      var ocrText = await runOcrOnSource(previewDataUrl, function (pct) {
+        onProgress && onProgress(55 + Math.round(pct * 0.4), 'Running OCR (' + Math.round(pct * 100) + '%)...');
+      });
+      fullText = ocrText;
+    }
+
+    return { text: fullText, previewDataUrl: previewDataUrl, source: fullText.trim().length >= 40 ? 'PDF text / OCR' : 'Manual' };
+  }
+
+  async function runOcrOnSource(src, onPct) {
+    var Tesseract = await ensureTesseract();
+    var result = await Tesseract.recognize(src, 'eng', {
+      logger: function (m) {
+        if (m.status === 'recognizing text' && onPct) {
+          onPct(m.progress || 0);
+        }
+      }
+    });
+    return (result && result.data && result.data.text) || '';
+  }
+
+  async function extractFromImage(file, onProgress) {
+    var dataUrl = await new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(reader.result); };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+
+    onProgress && onProgress(15, 'Loading in-browser OCR...');
+    var text = '';
+    try {
+      text = await runOcrOnSource(dataUrl, function (pct) {
+        onProgress && onProgress(20 + Math.round(pct * 75), 'Reading text (' + Math.round(pct * 100) + '%)...');
+      });
+    } catch (e) {
+      text = '';
+    }
+    return { text: text, previewDataUrl: dataUrl, source: text ? 'In-browser OCR' : 'Manual' };
+  }
+
+  function cleanNumber(raw) {
+    if (!raw) return '';
+    var cleaned = String(raw).replace(/[,₹\s]/g, '').replace(/Rs\.?/gi, '').trim();
+    var n = parseFloat(cleaned);
+    return isNaN(n) ? '' : n.toFixed(2);
+  }
+
+  // Indian GSTIN format: 2 digits + 5 uppercase + 4 digits + 1 uppercase + 1 alphanumeric + Z + 1 alphanumeric
+  var GSTIN_RE = /\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/g;
+
+  function isValidGstinFormat(val) {
+    if (!val) return false;
+    return /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(val.trim().toUpperCase());
+  }
+
+  function parseInvoiceText(text) {
+    var t = (text || '').replace(/\r/g, '');
+    var upper = t.toUpperCase();
+    var lines = t.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+
+    // GSTIN
+    var gstins = upper.match(GSTIN_RE) || [];
+    var gstin = gstins[0] || '';
+
+    // Invoice Number
+    var invNo = '';
+    var invPatterns = [
+      /(?:invoice|inv|bill)\s*(?:no\.?|number|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\/\-]{2,22})/i,
+      /(?:tax\s+invoice)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\/\-]{2,22})/i
+    ];
+    for (var i = 0; i < invPatterns.length; i++) {
+      var m = t.match(invPatterns[i]);
+      if (m && m[1] && !/^(date|tax|no|number)$/i.test(m[1])) {
+        invNo = m[1].trim();
+        break;
+      }
+    }
+
+    // Invoice Date
+    var invDate = '';
+    var datePatterns = [
+      /(?:date|dated)\s*[:\-]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})/i,
+      /(?:date|dated)\s*[:\-]?\s*(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i,
+      /\b(\d{4}-\d{2}-\d{2})\b/,
+      /\b(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})\b/
+    ];
+    for (var d = 0; d < datePatterns.length; d++) {
+      var dm = t.match(datePatterns[d]);
+      if (dm && dm[1]) {
+        invDate = normalizeDate(dm[1]);
+        break;
+      }
+    }
+
+    // Totals
+    function findAmount(regexList) {
+      for (var k = 0; k < regexList.length; k++) {
+        var am = t.match(regexList[k]);
+        if (am && am[1]) {
+          var v = cleanNumber(am[1]);
+          if (v && parseFloat(v) > 0) return v;
+        }
+      }
+      return '';
+    }
+
+    var taxableValue = findAmount([
+      /(?:taxable\s*(?:value|amount|amt)|sub\s*total|subtotal)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+\.\d{2})/i,
+      /(?:taxable\s*(?:value|amount|amt)|sub\s*total|subtotal)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+)/i
+    ]);
+
+    var cgst = parseFloat(findAmount([/cgst[^\d]{0,16}([\d,]+\.\d{2})/i, /cgst[^\d]{0,16}([\d,]+)/i]) || 0);
+    var sgst = parseFloat(findAmount([/sgst[^\d]{0,16}([\d,]+\.\d{2})/i, /sgst[^\d]{0,16}([\d,]+)/i]) || 0);
+    var igst = parseFloat(findAmount([/igst[^\d]{0,16}([\d,]+\.\d{2})/i, /igst[^\d]{0,16}([\d,]+)/i]) || 0);
+
+    var taxAmount = '';
+    if (igst > 0) {
+      taxAmount = igst.toFixed(2);
+    } else if (cgst > 0 || sgst > 0) {
+      taxAmount = (cgst + sgst).toFixed(2);
+    } else {
+      taxAmount = findAmount([
+        /(?:total\s*(?:gst|tax)|gst\s*amount)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+\.\d{2})/i
+      ]);
+    }
+
+    var invoiceTotal = findAmount([
+      /(?:grand\s*total|invoice\s*total|total\s*amount|amount\s*payable|net\s*payable)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+\.\d{2})/i,
+      /(?:grand\s*total|invoice\s*total|total\s*amount)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+)/i
+    ]);
+
+    // If total + taxable known but tax missing, compute
+    if (!taxAmount && taxableValue && invoiceTotal) {
+      var diff = parseFloat(invoiceTotal) - parseFloat(taxableValue);
+      if (diff >= 0) taxAmount = diff.toFixed(2);
+    }
+
+    // Party name heuristic: first clean non-generic header line
+    var partyName = '';
+    var skipRe = /^(tax\s+invoice|invoice|original|duplicate|gstin|date|bill|page|cash\s+memo|amount|sr\.?\s*no)/i;
+    for (var l = 0; l < Math.min(lines.length, 6); l++) {
+      var line = lines[l];
+      if (line.length >= 4 && line.length <= 60 && !skipRe.test(line) && !GSTIN_RE.test(line.toUpperCase())) {
+        partyName = line;
+        break;
+      }
+    }
+
+    var docType = /\bsales?\b/i.test(t) && !/\bpurchase\b/i.test(t) ? 'Purchase' : 'Purchase';
+    var ledgerName = igst > 0 ? 'Purchase @ Inter-state' : 'Purchase Accounts';
+
+    return {
+      doc_type: docType,
+      party_name: partyName,
+      gstin: gstin,
+      invoice_number: invNo,
+      invoice_date: invDate,
+      taxable_value: taxableValue,
+      tax_amount: taxAmount,
+      invoice_total: invoiceTotal,
+      tax_mode: igst > 0 ? 'IGST' : 'CGST+SGST',
+      ledger_name: ledgerName
+    };
+  }
+
+  function normalizeDate(raw) {
+    var s = raw.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    var parts = s.split(/[\/\-\.]/);
+    if (parts.length === 3) {
+      var day = parts[0].padStart(2, '0');
+      var mon = parts[1].padStart(2, '0');
+      var yr = parts[2].length === 2 ? '20' + parts[2] : parts[2];
+      if (parseInt(mon, 10) >= 1 && parseInt(mon, 10) <= 12) {
+        return yr + '-' + mon + '-' + day;
+      }
+    }
+    var parsed = new Date(s);
+    if (!isNaN(parsed.getTime())) {
+      return parsed.toISOString().slice(0, 10);
+    }
+    return '';
+  }
+
+  function validateInvoice(inv, allInvoices) {
+    var issues = [];
+    if (!inv.party_name) issues.push({ level: 'warn', msg: 'Party name is missing.' });
+    if (!inv.invoice_number) issues.push({ level: 'warn', msg: 'Invoice number is missing.' });
+    if (!inv.invoice_date) issues.push({ level: 'warn', msg: 'Invoice date is missing.' });
+
+    if (inv.gstin && !isValidGstinFormat(inv.gstin)) {
+      issues.push({ level: 'error', msg: 'GSTIN format looks invalid (expected 15-character Indian GSTIN).' });
+    } else if (!inv.gstin) {
+      issues.push({ level: 'warn', msg: 'GSTIN is blank (required for B2B GST credit).' });
+    }
+
+    var taxable = parseFloat(inv.taxable_value || 0);
+    var tax = parseFloat(inv.tax_amount || 0);
+    var total = parseFloat(inv.invoice_total || 0);
+    if (total > 0 && (taxable > 0 || tax > 0)) {
+      var expected = taxable + tax;
+      if (Math.abs(expected - total) > 1.0) {
+        issues.push({
+          level: 'error',
+          msg: 'Math mismatch: Taxable (' + taxable.toFixed(2) + ') + Tax (' + tax.toFixed(2) + ') = ' + expected.toFixed(2) + ', Total is ' + total.toFixed(2) + '.'
+        });
+      }
+    } else if (!total) {
+      issues.push({ level: 'warn', msg: 'Invoice total is missing.' });
+    }
+
+    if (inv.gstin && inv.invoice_number && Array.isArray(allInvoices)) {
+      var dup = allInvoices.find(function (other) {
+        return other.id !== inv.id &&
+          (other.gstin || '').toUpperCase() === inv.gstin.toUpperCase() &&
+          (other.invoice_number || '').toUpperCase() === inv.invoice_number.toUpperCase();
+      });
+      if (dup) {
+        issues.push({ level: 'error', msg: 'Possible duplicate of invoice #' + dup.id + ' (' + dup.original_name + ').' });
+      }
+    }
+
+    return issues;
+  }
+
+  // Generate a crisp synthetic Indian GST invoice image on canvas for instant 1-click demo
+  function generateSampleInvoice() {
+    var canvas = document.createElement('canvas');
+    canvas.width = 900;
+    canvas.height = 1120;
+    var ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.strokeStyle = '#0F5C5C';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(32, 32, 836, 1056);
+
+    ctx.fillStyle = '#0F5C5C';
+    ctx.fillRect(32, 32, 836, 128);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 34px Inter, Arial, sans-serif';
+    ctx.fillText('TAX INVOICE', 68, 92);
+    ctx.font = '18px Inter, Arial, sans-serif';
+    ctx.fillText('Synthetic demo invoice for testing InvoiceDesk Online', 68, 126);
+
+    ctx.fillStyle = '#18181B';
+    ctx.font = 'bold 26px Inter, Arial, sans-serif';
+    ctx.fillText('Apex Office Supplies Pvt. Ltd.', 68, 224);
+    ctx.font = '18px Inter, Arial, sans-serif';
+    ctx.fillStyle = '#4A4A52';
+    ctx.fillText('Unit 402, Wagle Industrial Estate, Thane (W), Maharashtra 400604', 68, 256);
+    ctx.fillText('GSTIN: 27AAECA1234F1Z5', 68, 286);
+
+    ctx.fillStyle = '#18181B';
+    ctx.font = 'bold 18px Inter, Arial, sans-serif';
+    ctx.fillText('Invoice No:', 580, 224);
+    ctx.fillText('Invoice Date:', 580, 256);
+    ctx.fillText('Place of Supply:', 580, 288);
+    ctx.font = '18px Inter, Arial, sans-serif';
+    ctx.fillText('AOS/2026-27/0148', 705, 224);
+    ctx.fillText('2026-12-10', 705, 256);
+    ctx.fillText('Maharashtra (27)', 720, 288);
+
+    ctx.strokeStyle = '#E2E0D8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(68, 330);
+    ctx.lineTo(832, 330);
+    ctx.stroke();
+
+    // Table header
+    ctx.fillStyle = '#F7F6F2';
+    ctx.fillRect(68, 360, 764, 48);
+    ctx.fillStyle = '#18181B';
+    ctx.font = 'bold 17px Inter, Arial, sans-serif';
+    ctx.fillText('Description', 88, 390);
+    ctx.fillText('HSN', 460, 390);
+    ctx.fillText('Qty', 575, 390);
+    ctx.fillText('Rate (Rs.)', 635, 390);
+    ctx.fillText('Amount', 745, 390);
+
+    var rows = [
+      ['A4 Copier Paper (75 GSM, Carton)', '4802', '10', '2,400.00', '24,000.00'],
+      ['Laser Printer Toner Cartridge', '8443', '2', '3,500.00', '7,000.00'],
+      ['Thermal Filing Folders (Pack of 50)', '4820', '4', '1,000.00', '4,000.00']
+    ];
+    ctx.font = '17px Inter, Arial, sans-serif';
+    rows.forEach(function (r, idx) {
+      var y = 450 + idx * 54;
+      ctx.fillStyle = '#18181B';
+      ctx.fillText(r[0], 88, y);
+      ctx.fillStyle = '#4A4A52';
+      ctx.fillText(r[1], 460, y);
+      ctx.fillText(r[2], 582, y);
+      ctx.fillText(r[3], 635, y);
+      ctx.fillStyle = '#18181B';
+      ctx.fillText(r[4], 735, y);
+    });
+
+    ctx.strokeStyle = '#E2E0D8';
+    ctx.beginPath();
+    ctx.moveTo(68, 630);
+    ctx.lineTo(832, 630);
+    ctx.stroke();
+
+    // Totals
+    var totals = [
+      ['Taxable Value', 'Rs. 35,000.00'],
+      ['CGST (9%)', 'Rs. 3,150.00'],
+      ['SGST (9%)', 'Rs. 3,150.00'],
+      ['Total GST (18%)', 'Rs. 6,300.00']
+    ];
+    ctx.font = '18px Inter, Arial, sans-serif';
+    totals.forEach(function (row, idx) {
+      var y = 690 + idx * 42;
+      ctx.fillStyle = '#4A4A52';
+      ctx.fillText(row[0], 520, y);
+      ctx.fillStyle = '#18181B';
+      ctx.fillText(row[1], 700, y);
+    });
+
+    ctx.fillStyle = '#0F5C5C';
+    ctx.fillRect(500, 860, 332, 62);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 22px Inter, Arial, sans-serif';
+    ctx.fillText('Grand Total', 522, 899);
+    ctx.fillText('Rs. 41,300.00', 672, 899);
+
+    ctx.fillStyle = '#5F5F68';
+    ctx.font = '15px Inter, Arial, sans-serif';
+    ctx.fillText('Suggested Ledger: Printing & Stationery Expenses | This is a sample document for testing only.', 68, 1020);
+
+    return {
+      previewDataUrl: canvas.toDataURL('image/png'),
+      original_name: 'Sample_GST_Invoice_Apex_0148.png',
+      mime_type: 'image/png',
+      source: 'Sample invoice',
+      fields: {
+        doc_type: 'Purchase',
+        party_name: 'Apex Office Supplies Pvt. Ltd.',
+        gstin: '27AAECA1234F1Z5',
+        invoice_number: 'AOS/2026-27/0148',
+        invoice_date: '2026-12-10',
+        taxable_value: '35000.00',
+        tax_amount: '6300.00',
+        invoice_total: '41300.00',
+        tax_mode: 'CGST+SGST',
+        ledger_name: 'Printing & Stationery Expenses'
+      }
+    };
+  }
+
+  window.InvoiceExtractor = {
+    extractFromPdf: extractFromPdf,
+    extractFromImage: extractFromImage,
+    parseInvoiceText: parseInvoiceText,
+    isValidGstinFormat: isValidGstinFormat,
+    validateInvoice: validateInvoice,
+    generateSampleInvoice: generateSampleInvoice
+  };
+})();

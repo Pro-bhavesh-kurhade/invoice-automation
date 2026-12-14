@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>InvoiceDesk Online | Invoice to Tally Review &amp; Export</title>
+  <meta name="description" content="Browser-only invoice review tool for Tally. Upload PDF or image invoices, auto-extract GSTIN, dates, and totals in-browser, validate math and duplicates, and export Tally XML or Excel CSV." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230F5C5C'/%3E%3Cpath d='M10 8h9l4 4v12H10z' fill='none' stroke='%23FFF' stroke-width='2'/%3E%3Cpath d='M13 16h7M13 20h5' stroke='%2399F6E4' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('inv-theme');
+        var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', saved || (prefersDark ? 'dark' : 'light'));
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="./assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="9" y1="15" x2="15" y2="15" />
+          </svg>
+        </span>
+        <span>InvoiceDesk Online</span>
+      </a>
+
+      <div class="topbar-actions">
+        <button class="btn btn-secondary btn-sm" id="topSampleBtn" type="button">Try Sample Invoice</button>
+        <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle light or dark theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+        </button>
+        <a class="icon-btn" href="https://github.com/Pro-bhavesh-kurhade/invoice-automation" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" title="GitHub">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z" />
+          </svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" id="top">
+    <section class="hero">
+      <div class="hero-row">
+        <div>
+          <h1>Invoice to Tally Review</h1>
+          <p>Drop PDF or image invoices to extract GSTIN, dates, and totals in your browser, validate math and duplicates, then download Tally-ready XML or Excel CSV. No install, no server, no API key.</p>
+          <span class="privacy-note">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+            100% private: files never leave your browser
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section class="stats-grid" aria-label="Invoice summary">
+      <div class="stat-card">
+        <div class="stat-label">Total Invoices</div>
+        <div class="stat-value" id="statTotal">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Needs Review</div>
+        <div class="stat-value" id="statReview">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Approved</div>
+        <div class="stat-value" id="statApproved">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Approved Value (INR)</div>
+        <div class="stat-value" id="statValue">0</div>
+      </div>
+    </section>
+
+    <section class="upload-panel" id="dropzone">
+      <div class="upload-icon" aria-hidden="true">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="17 8 12 3 7 8" />
+          <line x1="12" y1="3" x2="12" y2="15" />
+        </svg>
+      </div>
+      <h2>Drop PDF, JPG, PNG, or WEBP invoices here</h2>
+      <p>Digital PDFs extract instantaneously; scanned PDFs and photos run in-browser OCR via Tesseract.js.</p>
+      <div class="upload-actions">
+        <label class="btn btn-primary" for="fileInput">Choose Invoice Files</label>
+        <input id="fileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" multiple hidden />
+        <button class="btn btn-secondary" id="sampleBtn" type="button">Try Sample Invoice</button>
+      </div>
+      <div class="progress-wrap" id="progressWrap" hidden>
+        <div class="progress-label" id="progressLabel">Processing...</div>
+        <div class="progress-track"><div class="progress-bar" id="progressBar" style="width:0%"></div></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="queue-heading">
+      <div class="panel-head">
+        <h2 id="queue-heading">Invoice Queue</h2>
+        <div class="toolbar-actions">
+          <button class="btn btn-primary btn-sm" id="exportXmlBtn" type="button" disabled>Export Tally XML</button>
+          <button class="btn btn-secondary btn-sm" id="exportCsvBtn" type="button" disabled>Export Excel CSV</button>
+          <button class="btn btn-danger btn-sm" id="clearAllBtn" type="button" disabled>Clear All</button>
+        </div>
+      </div>
+      <div class="table-wrap" id="tableWrap"></div>
+    </section>
+
+    <section class="workspace" id="workspace" hidden aria-labelledby="workspace-heading">
+      <div class="workspace-head">
+        <h2 id="workspace-heading">Review Invoice</h2>
+        <div class="toolbar-actions">
+          <button class="btn btn-danger btn-sm" id="deleteInvBtn" type="button">Delete</button>
+          <button class="btn btn-secondary btn-sm" id="closeWorkspaceBtn" type="button">Close</button>
+        </div>
+      </div>
+      <div class="workspace-grid">
+        <div class="preview-col">
+          <div class="preview-box" id="previewBox"></div>
+          <div class="preview-meta" id="previewMeta"></div>
+        </div>
+        <form class="form-col" id="reviewForm">
+          <div class="alerts" id="validationAlerts"></div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="fDocType">Voucher Type</label>
+              <select id="fDocType">
+                <option value="Purchase">Purchase</option>
+                <option value="Sales">Sales</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="fStatus">Review Status</label>
+              <select id="fStatus">
+                <option value="Needs review">Needs review</option>
+                <option value="Approved">Approved</option>
+                <option value="Rejected">Rejected</option>
+              </select>
+            </div>
+            <div class="field field-full">
+              <label for="fParty">Party Name</label>
+              <input id="fParty" type="text" placeholder="e.g. Apex Office Supplies Pvt. Ltd." />
+            </div>
+            <div class="field">
+              <label for="fGstin">Party GSTIN (15 chars)</label>
+              <input id="fGstin" type="text" class="mono" maxlength="15" placeholder="27AAECA1234F1Z5" />
+            </div>
+            <div class="field">
+              <label for="fInvNo">Invoice Number</label>
+              <input id="fInvNo" type="text" class="mono" placeholder="INV-2026-001" />
+            </div>
+            <div class="field">
+              <label for="fInvDate">Invoice Date</label>
+              <input id="fInvDate" type="date" />
+            </div>
+            <div class="field">
+              <label for="fTaxMode">GST Split Mode</label>
+              <select id="fTaxMode">
+                <option value="CGST+SGST">CGST + SGST (Intra-state)</option>
+                <option value="IGST">IGST (Inter-state)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="fTaxable">Taxable Value (INR)</label>
+              <input id="fTaxable" type="number" step="0.01" class="mono" placeholder="0.00" />
+            </div>
+            <div class="field">
+              <label for="fTax">Total GST / Tax (INR)</label>
+              <input id="fTax" type="number" step="0.01" class="mono" placeholder="0.00" />
+            </div>
+            <div class="field">
+              <label for="fTotal">Invoice Total (INR)</label>
+              <input id="fTotal" type="number" step="0.01" class="mono" placeholder="0.00" />
+            </div>
+            <div class="field">
+              <label for="fLedger">Tally Ledger</label>
+              <input id="fLedger" type="text" placeholder="Purchase Accounts" />
+            </div>
+            <div class="field field-full">
+              <label for="fNotes">Review Notes / Narration</label>
+              <textarea id="fNotes" rows="2" placeholder="Optional narration or reviewer comments..."></textarea>
+            </div>
+          </div>
+          <div class="form-actions">
+            <button class="btn btn-primary" type="submit">Save Changes</button>
+            <button class="btn btn-secondary" id="approveBtn" type="button">Approve &amp; Save</button>
+          </div>
+          <div class="audit-list" id="auditList"></div>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>InvoiceDesk Online by Bhavesh Kurhade | Released under <a href="https://github.com/Pro-bhavesh-kurhade/invoice-automation/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a></span>
+      <span>Always verify exported Tally XML on a test company before live posting.</span>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./assets/extractor.js"></script>
+  <script src="./assets/exporters.js"></script>
+  <script src="./assets/app.js"></script>
+</body>
+</html>
