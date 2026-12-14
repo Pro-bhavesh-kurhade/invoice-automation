@@ -18,8 +18,7 @@
 
   function toTallyDate(iso) {
     if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
-      var now = new Date();
-      return now.toISOString().slice(0, 10).replace(/-/g, '');
+      return new Date().toISOString().slice(0, 10).replace(/-/g, '');
     }
     return iso.replace(/-/g, '');
   }
@@ -36,45 +35,37 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
   }
 
-  function exportCSV(invoices) {
-    var headers = [
-      'ID', 'File Name', 'Doc Type', 'Party Name', 'GSTIN',
-      'Invoice Number', 'Invoice Date', 'Tax Mode',
-      'Taxable Value', 'Tax Amount', 'Invoice Total',
-      'Tally Ledger', 'Status', 'Notes', 'Updated At'
-    ];
-    var rows = [headers.map(escCsv).join(',')];
-    invoices.forEach(function (inv) {
-      rows.push([
-        inv.id,
-        inv.original_name,
-        inv.doc_type,
-        inv.party_name,
-        inv.gstin,
-        inv.invoice_number,
-        inv.invoice_date,
-        inv.tax_mode || 'CGST+SGST',
-        inv.taxable_value,
-        inv.tax_amount,
-        inv.invoice_total,
-        inv.ledger_name,
-        inv.review_status,
-        inv.notes,
-        inv.updated_at
-      ].map(escCsv).join(','));
-    });
-    // UTF-8 BOM so Microsoft Excel opens cleanly
-    var csv = '\uFEFF' + rows.join('\r\n');
-    triggerDownload(csv, 'InvoiceDesk_Export.csv', 'text/csv;charset=utf-8;');
-  }
+  function buildTallyXML(invoices) {
+    var createdLedgers = {};
+    var masterMessages = [];
 
-  function exportTallyXML(invoices) {
-    var voucherXml = invoices.map(function (inv) {
+    invoices.forEach(function (inv) {
+      var party = (inv.party_ledger || inv.party_name || '').trim();
+      if (!party || !inv.create_party_ledger) return;
+      var key = party.toLowerCase();
+      if (createdLedgers[key]) return;
+      createdLedgers[key] = true;
+
+      var parent = inv.doc_type === 'Sales' ? 'Sundry Debtors' : 'Sundry Creditors';
+      masterMessages.push(
+        '        <TALLYMESSAGE xmlns:UDF="TallyUDF">\n' +
+        '          <LEDGER NAME="' + escXml(party) + '" ACTION="Create">\n' +
+        '            <NAME>' + escXml(party) + '</NAME>\n' +
+        '            <PARENT>' + parent + '</PARENT>\n' +
+        '            <ISBILLWISEON>Yes</ISBILLWISEON>\n' +
+        (inv.gstin ? '            <PARTYGSTIN>' + escXml(inv.gstin) + '</PARTYGSTIN>\n' : '') +
+        (inv.gstin ? '            <GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE>\n' : '') +
+        '          </LEDGER>\n' +
+        '        </TALLYMESSAGE>'
+      );
+    });
+
+    var voucherMessages = invoices.map(function (inv) {
       var vchType = inv.doc_type === 'Sales' ? 'Sales' : 'Purchase';
       var isPurchase = vchType === 'Purchase';
       var dateStr = toTallyDate(inv.invoice_date);
-      var party = escXml(inv.party_name || 'Sundry Party');
-      var ledger = escXml(inv.ledger_name || (isPurchase ? 'Purchase Accounts' : 'Sales Accounts'));
+      var party = escXml((inv.party_ledger || inv.party_name || 'Sundry Party').trim());
+      var ledger = escXml((inv.ledger_name || (isPurchase ? 'Purchase Accounts' : 'Sales Accounts')).trim());
       var invNo = escXml(inv.invoice_number || ('INV-' + inv.id));
       var narration = escXml((inv.notes ? inv.notes + ' | ' : '') + 'Imported via InvoiceDesk Online | File: ' + inv.original_name);
 
@@ -84,7 +75,6 @@
       if (total === 0 && (taxable > 0 || tax > 0)) total = taxable + tax;
       if (taxable === 0 && total > 0) taxable = Math.max(0, total - tax);
 
-      // In Tally XML: negative = Debit, positive = Credit (ISDEEMEDPOSITIVE=Yes for Debit)
       var partySign = isPurchase ? total : -total;
       var partyDeemed = isPurchase ? 'No' : 'Yes';
       var expSign = isPurchase ? -taxable : taxable;
@@ -141,9 +131,11 @@
         '          </VOUCHER>\n' +
         '        </TALLYMESSAGE>'
       );
-    }).join('\n');
+    });
 
-    var xml =
+    var allMessages = masterMessages.concat(voucherMessages).join('\n');
+
+    return (
       '<?xml version="1.0" encoding="UTF-8"?>\n' +
       '<ENVELOPE>\n' +
       '  <HEADER>\n' +
@@ -155,16 +147,53 @@
       '        <REPORTNAME>Vouchers</REPORTNAME>\n' +
       '      </REQUESTDESC>\n' +
       '      <REQUESTDATA>\n' +
-      voucherXml + '\n' +
+      allMessages + '\n' +
       '      </REQUESTDATA>\n' +
       '    </IMPORTDATA>\n' +
       '  </BODY>\n' +
-      '</ENVELOPE>\n';
+      '</ENVELOPE>\n'
+    );
+  }
 
+  function exportCSV(invoices) {
+    var headers = [
+      'ID', 'File Name', 'Doc Type', 'Party Name', 'Party Tally Ledger', 'Create New Ledger',
+      'GSTIN', 'Invoice Number', 'Invoice Date', 'Tax Mode',
+      'Taxable Value', 'Tax Amount', 'Invoice Total',
+      'Expense/Purchase Ledger', 'Status', 'Notes', 'Updated At'
+    ];
+    var rows = [headers.map(escCsv).join(',')];
+    invoices.forEach(function (inv) {
+      rows.push([
+        inv.id,
+        inv.original_name,
+        inv.doc_type,
+        inv.party_name,
+        inv.party_ledger || inv.party_name,
+        inv.create_party_ledger ? 'Yes' : 'No',
+        inv.gstin,
+        inv.invoice_number,
+        inv.invoice_date,
+        inv.tax_mode || 'CGST+SGST',
+        inv.taxable_value,
+        inv.tax_amount,
+        inv.invoice_total,
+        inv.ledger_name,
+        inv.review_status,
+        inv.notes,
+        inv.updated_at
+      ].map(escCsv).join(','));
+    });
+    triggerDownload('\uFEFF' + rows.join('\r\n'), 'InvoiceDesk_Export.csv', 'text/csv;charset=utf-8;');
+  }
+
+  function exportTallyXML(invoices) {
+    var xml = buildTallyXML(invoices);
     triggerDownload(xml, 'Tally_Vouchers_Import.xml', 'application/xml;charset=utf-8;');
   }
 
   window.InvoiceExporters = {
+    buildTallyXML: buildTallyXML,
     exportCSV: exportCSV,
     exportTallyXML: exportTallyXML
   };

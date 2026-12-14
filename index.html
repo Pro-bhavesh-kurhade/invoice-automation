@@ -90,6 +90,22 @@
       </div>
     </section>
 
+    <section class="panel tally-panel" aria-labelledby="tally-heading">
+      <div class="panel-head">
+        <div>
+          <h2 id="tally-heading">Tally Ledger Master</h2>
+          <p class="panel-sub" id="tallyStatus">No ledgers loaded yet. Import your Tally XML/CSV export, connect the optional Live Bridge, or load sample ledgers to enable auto-matching and dropdowns.</p>
+        </div>
+        <div class="toolbar-actions">
+          <label class="btn btn-primary btn-sm" for="ledgerFileInput">Import Ledgers (XML/CSV)</label>
+          <input id="ledgerFileInput" type="file" accept=".xml,.csv,.txt" hidden />
+          <button class="btn btn-secondary btn-sm" id="connectBridgeBtn" type="button">Connect Live Bridge</button>
+          <button class="btn btn-secondary btn-sm" id="sampleLedgersBtn" type="button">Load Sample Ledgers</button>
+          <button class="btn btn-danger btn-sm" id="clearLedgersBtn" type="button" hidden>Clear</button>
+        </div>
+      </div>
+    </section>
+
     <section class="upload-panel" id="dropzone">
       <div class="upload-icon" aria-hidden="true">
         <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -115,6 +131,7 @@
       <div class="panel-head">
         <h2 id="queue-heading">Invoice Queue</h2>
         <div class="toolbar-actions">
+          <button class="btn btn-primary btn-sm" id="pushLiveBtn" type="button" hidden>Push to Live Tally</button>
           <button class="btn btn-primary btn-sm" id="exportXmlBtn" type="button" disabled>Export Tally XML</button>
           <button class="btn btn-secondary btn-sm" id="exportCsvBtn" type="button" disabled>Export Excel CSV</button>
           <button class="btn btn-danger btn-sm" id="clearAllBtn" type="button" disabled>Clear All</button>
@@ -189,9 +206,17 @@
               <label for="fTotal">Invoice Total (INR)</label>
               <input id="fTotal" type="number" step="0.01" class="mono" placeholder="0.00" />
             </div>
+            <div class="field field-full">
+              <label for="fPartyLedger">Party Tally Ledger <span id="partyMatchBadge" class="inline-badge"></span></label>
+              <input id="fPartyLedger" type="text" list="allLedgersList" placeholder="Auto-matched from Tally master or pick from dropdown..." autocomplete="off" />
+              <label class="checkbox-row">
+                <input id="fCreateParty" type="checkbox" />
+                <span>Create this party ledger in Tally XML if missing</span>
+              </label>
+            </div>
             <div class="field">
-              <label for="fLedger">Tally Ledger</label>
-              <input id="fLedger" type="text" placeholder="Purchase Accounts" />
+              <label for="fLedger">Expense / Purchase Ledger</label>
+              <input id="fLedger" type="text" list="allLedgersList" placeholder="Purchase Accounts" autocomplete="off" />
             </div>
             <div class="field field-full">
               <label for="fNotes">Review Notes / Narration</label>
@@ -217,7 +242,10 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+  <datalist id="allLedgersList"></datalist>
+
   <script src="./assets/extractor.js"></script>
+  <script src="./assets/tally.js"></script>
   <script src="./assets/exporters.js"></script>
   <script src="./assets/app.js"></script>
 </body>

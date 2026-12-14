@@ -128,6 +128,7 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline: none; }
 
 /* Upload dropzone */
 .upload-panel {
+  margin-top: 16px;
   background: var(--surface); border: 2px dashed var(--border-strong); border-radius: var(--radius-lg);
   padding: 26px 20px; text-align: center; transition: border-color 160ms ease, background-color 160ms ease;
 }
@@ -149,6 +150,20 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline: none; }
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
 }
 .panel-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+.panel-sub { margin: 3px 0 0; font-size: 12.5px; color: var(--text-secondary); max-width: 68ch; }
+.tally-panel { margin-top: 0; margin-bottom: 16px; }
+.inline-badge {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; vertical-align: middle;
+}
+.inline-badge:empty { display: none; }
+.inline-badge.is-ok { background: var(--ok-soft); color: var(--ok); }
+.inline-badge.is-warn { background: var(--warn-soft); color: var(--warn); }
+.checkbox-row {
+  display: inline-flex; align-items: center; gap: 7px; margin-top: 6px;
+  font-size: 12.5px; font-weight: 400; color: var(--text-secondary); cursor: pointer;
+}
+.checkbox-row input { width: auto; }
 .toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .table-wrap { overflow-x: auto; }

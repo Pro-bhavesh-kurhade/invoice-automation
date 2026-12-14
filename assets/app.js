@@ -5,6 +5,8 @@
 
   var state = {
     invoices: [],
+    ledgers: [],
+    bridgeConnected: false,
     selectedId: null,
     previewCache: {}
   };
@@ -149,6 +151,16 @@
   var fTax = document.getElementById('fTax');
   var fTotal = document.getElementById('fTotal');
   var fLedger = document.getElementById('fLedger');
+  var fPartyLedger = document.getElementById('fPartyLedger');
+  var fCreateParty = document.getElementById('fCreateParty');
+  var partyMatchBadge = document.getElementById('partyMatchBadge');
+  var allLedgersList = document.getElementById('allLedgersList');
+  var tallyStatus = document.getElementById('tallyStatus');
+  var ledgerFileInput = document.getElementById('ledgerFileInput');
+  var connectBridgeBtn = document.getElementById('connectBridgeBtn');
+  var sampleLedgersBtn = document.getElementById('sampleLedgersBtn');
+  var clearLedgersBtn = document.getElementById('clearLedgersBtn');
+  var pushLiveBtn = document.getElementById('pushLiveBtn');
   var fNotes = document.getElementById('fNotes');
 
   function showToast(msg) {
@@ -312,6 +324,9 @@
     fTax.value = inv.tax_amount || '';
     fTotal.value = inv.invoice_total || '';
     fLedger.value = inv.ledger_name || '';
+    fPartyLedger.value = inv.party_ledger || '';
+    fCreateParty.checked = Boolean(inv.create_party_ledger);
+    updatePartyMatchBadge(inv);
     fNotes.value = inv.notes || '';
 
     renderValidationAlerts(inv);
@@ -345,8 +360,13 @@
     inv.tax_amount = fTax.value;
     inv.invoice_total = fTotal.value;
     inv.ledger_name = fLedger.value.trim();
+    inv.party_ledger = fPartyLedger.value.trim();
+    inv.create_party_ledger = fCreateParty.checked;
     inv.notes = fNotes.value.trim();
     inv.updated_at = nowIso();
+    if (inv.ledger_name) {
+      window.TallyLedgerEngine.rememberVendorLedger(inv);
+    }
   }
 
   function saveCurrent(forcedStatus) {
@@ -430,6 +450,7 @@
         updated_at: ts,
         audit: [{ action: 'Uploaded', at: ts, details: res.source }]
       }, fields);
+      applyLedgerMatching(inv);
 
       state.invoices.push(inv);
       if (res.previewDataUrl) {
@@ -463,6 +484,7 @@
       updated_at: ts,
       audit: [{ action: 'Sample loaded', at: ts, details: 'Auto-populated synthetic GST invoice' }]
     }, sample.fields);
+    applyLedgerMatching(inv);
 
     state.invoices.push(inv);
     await savePreview(id, sample.previewDataUrl);
@@ -532,7 +554,157 @@
     try { localStorage.setItem('inv-theme', next); } catch (e) {}
   });
 
+  function renderLedgersUI() {
+    var count = state.ledgers.length;
+    allLedgersList.innerHTML = '';
+    state.ledgers.forEach(function (l) {
+      var opt = document.createElement('option');
+      opt.value = l.name;
+      if (l.parent || l.gstin) {
+        opt.label = (l.parent || '') + (l.gstin ? ' | ' + l.gstin : '');
+      }
+      allLedgersList.appendChild(opt);
+    });
+
+    if (count > 0) {
+      var liveTag = state.bridgeConnected ? ' (Live Tally Bridge connected)' : '';
+      tallyStatus.textContent = count + ' Tally ledgers loaded' + liveTag + '. Auto-matching is active on upload and in searchable dropdowns.';
+      clearLedgersBtn.hidden = false;
+    } else {
+      tallyStatus.textContent = 'No ledgers loaded yet. Import your Tally XML/CSV export, connect the optional Live Bridge, or load sample ledgers to enable auto-matching and dropdowns.';
+      clearLedgersBtn.hidden = true;
+    }
+    pushLiveBtn.hidden = !state.bridgeConnected;
+  }
+
+  function applyLedgerMatching(inv) {
+    if (state.ledgers.length > 0) {
+      var match = window.TallyLedgerEngine.matchPartyLedger(inv, state.ledgers);
+      inv.party_match_method = match.method;
+      if (match.ledger) {
+        inv.party_ledger = match.ledger;
+        inv.create_party_ledger = false;
+      } else {
+        inv.party_ledger = inv.party_name || '';
+        inv.create_party_ledger = Boolean(inv.party_name);
+      }
+    } else {
+      inv.party_match_method = 'no_master';
+      inv.party_ledger = inv.party_ledger || inv.party_name || '';
+    }
+    var remembered = window.TallyLedgerEngine.recallExpenseLedger(inv);
+    if (remembered) {
+      inv.ledger_name = remembered;
+    }
+  }
+
+  function updatePartyMatchBadge(inv) {
+    partyMatchBadge.className = 'inline-badge';
+    var m = inv.party_match_method;
+    if (m === 'exact_gstin') {
+      partyMatchBadge.textContent = 'Matched via GSTIN';
+      partyMatchBadge.classList.add('is-ok');
+    } else if (m === 'exact_name' || m === 'fuzzy_name') {
+      partyMatchBadge.textContent = 'Matched by name';
+      partyMatchBadge.classList.add('is-ok');
+    } else if (m === 'not_found') {
+      partyMatchBadge.textContent = 'New ledger';
+      partyMatchBadge.classList.add('is-warn');
+    } else {
+      partyMatchBadge.textContent = '';
+    }
+  }
+
+  function rematchAllInvoices() {
+    state.invoices.forEach(function (inv) { applyLedgerMatching(inv); });
+    saveRecords();
+    renderTable();
+    if (state.selectedId != null) {
+      var cur = state.invoices.find(function (x) { return x.id === state.selectedId; });
+      if (cur) {
+        fPartyLedger.value = cur.party_ledger || '';
+        fCreateParty.checked = Boolean(cur.create_party_ledger);
+        if (cur.ledger_name) fLedger.value = cur.ledger_name;
+        updatePartyMatchBadge(cur);
+      }
+    }
+  }
+
+  ledgerFileInput.addEventListener('change', async function () {
+    var file = ledgerFileInput.files && ledgerFileInput.files[0];
+    if (!file) return;
+    var text = await file.text();
+    var ext = (file.name.split('.').pop() || '').toLowerCase();
+    var parsed = ext === 'xml'
+      ? window.TallyLedgerEngine.parseTallyLedgersXml(text)
+      : window.TallyLedgerEngine.parseTallyLedgersCsv(text);
+    if (parsed.length === 0) {
+      showToast('No ledgers found in that file');
+    } else {
+      state.ledgers = parsed;
+      state.bridgeConnected = false;
+      window.TallyLedgerEngine.saveLedgers(parsed);
+      renderLedgersUI();
+      rematchAllInvoices();
+      showToast('Loaded ' + parsed.length + ' Tally ledgers');
+    }
+    ledgerFileInput.value = '';
+  });
+
+  sampleLedgersBtn.addEventListener('click', function () {
+    state.ledgers = window.TallyLedgerEngine.getSampleLedgers();
+    state.bridgeConnected = false;
+    window.TallyLedgerEngine.saveLedgers(state.ledgers);
+    renderLedgersUI();
+    rematchAllInvoices();
+    showToast('Loaded ' + state.ledgers.length + ' sample Tally ledgers');
+  });
+
+  clearLedgersBtn.addEventListener('click', function () {
+    state.ledgers = [];
+    state.bridgeConnected = false;
+    window.TallyLedgerEngine.saveLedgers([]);
+    renderLedgersUI();
+    showToast('Cleared loaded Tally ledgers');
+  });
+
+  connectBridgeBtn.addEventListener('click', async function () {
+    connectBridgeBtn.disabled = true;
+    connectBridgeBtn.textContent = 'Connecting...';
+    try {
+      var ledgers = await window.TallyLedgerEngine.fetchLedgersFromBridge();
+      state.ledgers = ledgers;
+      state.bridgeConnected = true;
+      window.TallyLedgerEngine.saveLedgers(ledgers);
+      renderLedgersUI();
+      rematchAllInvoices();
+      showToast('Connected! Loaded ' + ledgers.length + ' live ledgers from TallyPrime.');
+    } catch (err) {
+      showToast('Bridge not detected on 127.0.0.1:9001. Run tally-bridge/start_bridge.bat first.');
+    } finally {
+      connectBridgeBtn.disabled = false;
+      connectBridgeBtn.textContent = 'Connect Live Bridge';
+    }
+  });
+
+  pushLiveBtn.addEventListener('click', async function () {
+    var targets = getExportTargets();
+    if (targets.length === 0) return;
+    pushLiveBtn.disabled = true;
+    try {
+      var xml = window.InvoiceExporters.buildTallyXML(targets);
+      await window.TallyLedgerEngine.pushXmlToBridge(undefined, xml);
+      showToast('Pushed ' + targets.length + ' voucher(s) directly to TallyPrime!');
+    } catch (err) {
+      showToast('Live push failed: ' + err.message);
+    } finally {
+      pushLiveBtn.disabled = false;
+    }
+  });
+
+  state.ledgers = window.TallyLedgerEngine.loadLedgers();
   loadRecords();
+  renderLedgersUI();
   renderStats();
   renderTable();
 })();
