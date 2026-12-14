@@ -896,15 +896,10 @@
     showToast('Cleared all invoices');
   });
 
-  // Local AI button
+  // Local AI button (supports Bridge VLM + in-browser Transformers.js)
   runAiBtn.addEventListener('click', async function () {
     var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });
     if (!inv) return;
-    var rawText = state.textCache[inv.id] || inv.raw_text || await idbGet(STORE_TEXT, inv.id);
-    if (!rawText) {
-      showToast('Re-upload this invoice to run Local AI.');
-      return;
-    }
     var modelKey = aiModelSelect.value || 'accurate';
     runAiBtn.disabled = true;
     aiModelSelect.disabled = true;
@@ -913,22 +908,42 @@
     aiProgressBar.style.width = '6%';
     aiProgressLabel.textContent = 'Starting Local AI...';
     try {
-      var aiFields = await window.LocalAiExtractor.extractFieldsWithLocalAi(rawText, modelKey, function (pct, msg) {
-        aiProgressBar.style.width = Math.max(0, Math.min(100, pct)) + '%';
-        aiProgressLabel.textContent = msg;
-      });
+      var aiFields = {};
+      var labelSource = '';
+
+      if (modelKey === 'bridge') {
+        var previewUrl = state.previewCache[inv.id] || await idbGet(STORE_PREVIEWS, inv.id);
+        var bRes = await window.LocalAiExtractor.extractFieldsViaBridgeVlm(previewUrl, function (pct, msg) {
+          aiProgressBar.style.width = pct + '%';
+          aiProgressLabel.textContent = msg;
+        });
+        aiFields = bRes.fields;
+        labelSource = 'Bridge VLM (' + bRes.engine + ')';
+      } else {
+        var rawText = state.textCache[inv.id] || inv.raw_text || await idbGet(STORE_TEXT, inv.id);
+        if (!rawText) {
+          showToast('Re-upload this invoice to run Browser AI.');
+          return;
+        }
+        aiFields = await window.LocalAiExtractor.extractFieldsWithLocalAi(rawText, modelKey, function (pct, msg) {
+          aiProgressBar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+          aiProgressLabel.textContent = msg;
+        });
+        labelSource = 'Local AI (' + (modelKey === 'fast' ? 'SmolLM2' : 'Qwen2.5') + ')';
+      }
+
       var count = Object.keys(aiFields).length;
       if (count === 0) {
-        showToast('Local AI found no clear fields.');
+        showToast('AI found no clear fields.');
       } else {
         Object.assign(inv, aiFields);
-        inv.source = 'Local AI (' + (modelKey === 'fast' ? 'SmolLM2' : 'Qwen2.5') + ')';
+        inv.source = labelSource;
         inv.audit = inv.audit || [];
-        inv.audit.push({ action: 'Local AI', at: nowIso(), details: inv.source + ', ' + count + ' field(s)' });
+        inv.audit.push({ action: 'AI extraction', at: nowIso(), details: labelSource + ', ' + count + ' field(s)' });
         applyLedgerMatching(inv);
         saveRecords();
         selectInvoice(inv.id);
-        showToast('Local AI updated ' + count + ' field(s)');
+        showToast('Updated ' + count + ' field(s) via ' + labelSource);
       }
     } catch (err) {
       aiProgressLabel.textContent = err.message || 'Local AI failed';
@@ -937,7 +952,7 @@
       runAiBtn.disabled = false;
       aiModelSelect.disabled = false;
       runAiBtn.textContent = 'Run Local AI';
-      setTimeout(function () { aiProgressWrap.hidden = true; }, 3000);
+      setTimeout(function () { aiProgressWrap.hidden = true; }, 3500);
     }
   });
 

@@ -43,7 +43,73 @@
     return ocrWorkerPromise;
   }
 
-  // Extract text + lightweight JPEG preview dataURL from a PDF file using PDF.js
+  // Reconstruct clean visual rows from PDF.js text items using (x, y) coordinates
+  function reconstructPdfRows(items) {
+    if (!Array.isArray(items) || items.length === 0) return '';
+    var bucketMap = {};
+    var rows = [];
+
+    items.forEach(function (it) {
+      var str = (it.str || '').trim();
+      if (!str || !Array.isArray(it.transform) || it.transform.length < 6) return;
+      var x = it.transform[4];
+      var y = it.transform[5];
+      // Bucket items within ~3.5px vertically into the same line
+      var yKey = Math.round(y / 3.5) * 3.5;
+      if (!bucketMap[yKey]) {
+        bucketMap[yKey] = [];
+        rows.push(yKey);
+      }
+      bucketMap[yKey].push({ x: x, str: str });
+    });
+
+    // Sort top-to-bottom (higher PDF y = higher on page)
+    rows.sort(function (a, b) { return b - a; });
+    return rows.map(function (yk) {
+      var cells = bucketMap[yk].sort(function (a, b) { return a.x - b.x; });
+      return cells.map(function (c) { return c.str; }).join(' ');
+    }).join('\n');
+  }
+
+  // Parse Indian English amount in words ("One Lakh Sixteen Thousand Four Hundred Three Rupees Only")
+  function parseIndianWordsAmount(text) {
+    if (!text) return null;
+    var m = text.match(/(?:amount\s*(?:chargeable\s*)?(?:\(in\s*words\))?|in\s*words|rupees)\s*[:\-]?\s*([A-Za-z\s\-]+?)(?:\bonly\b|\n|$)/i);
+    if (!m || !m[1]) return null;
+    var words = m[1].toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+    var small = {
+      zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+      ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
+      seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50,
+      sixty: 60, seventy: 70, eighty: 80, ninety: 90
+    };
+    var scales = { hundred: 100, thousand: 1000, lakh: 100000, lac: 100000, lakhs: 100000, lacs: 100000, crore: 10000000, crores: 10000000 };
+    var total = 0;
+    var current = 0;
+    var matched = 0;
+    for (var i = 0; i < words.length; i++) {
+      var w = words[i];
+      if (w === 'and' || w === 'rupees' || w === 'rupee' || w === 'inr' || w === 'rs' || w === 'paise' || w === 'paisa') {
+        if (w === 'paise' || w === 'paisa') break;
+        continue;
+      }
+      if (small[w] !== undefined) {
+        current += small[w];
+        matched++;
+      } else if (w === 'hundred') {
+        current = (current || 1) * 100;
+        matched++;
+      } else if (scales[w] !== undefined) {
+        total += (current || 1) * scales[w];
+        current = 0;
+        matched++;
+      }
+    }
+    var result = total + current;
+    return matched >= 2 && result > 0 ? result : null;
+  }
+
+  // Extract text + lightweight JPEG preview dataURL from a PDF file using PDF.js (x,y row order)
   async function extractFromPdf(file, onProgress) {
     onProgress && onProgress(10, 'Loading PDF reader...');
     var pdfjs = await ensurePdfJs();
@@ -58,7 +124,7 @@
       onProgress && onProgress(20 + i * 12, 'Reading PDF page ' + i + ' of ' + pdf.numPages + '...');
       var page = await pdf.getPage(i);
       var tc = await page.getTextContent();
-      fullText += tc.items.map(function (it) { return it.str; }).join(' ') + '\n';
+      fullText += reconstructPdfRows(tc.items) + '\n';
 
       if (i === 1) {
         var viewport = page.getViewport({ scale: 1.4 });
@@ -66,7 +132,6 @@
         canvas.width = viewport.width;
         canvas.height = viewport.height;
         await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
-        // Compressed JPEG is ~8x smaller and renders much faster than raw PNG base64
         previewDataUrl = canvas.toDataURL('image/jpeg', 0.82);
       }
     }
@@ -81,7 +146,7 @@
     return {
       text: fullText,
       previewDataUrl: previewDataUrl,
-      source: usedOcr ? 'Scanned PDF (OCR)' : (fullText.trim().length >= 40 ? 'Digital PDF' : 'Manual')
+      source: usedOcr ? 'Scanned PDF (OCR)' : (fullText.trim().length >= 40 ? 'Digital PDF (x,y layout)' : 'Manual')
     };
   }
 
@@ -291,6 +356,8 @@
     var docType = /\bsales?\b/i.test(t) && !/\bpurchase\b/i.test(t) ? 'Purchase' : 'Purchase';
     var ledgerName = igst > 0 ? 'Purchase @ Inter-state' : 'Purchase Accounts';
 
+    var wordsAmount = parseIndianWordsAmount(t);
+
     return {
       doc_type: docType,
       party_name: partyName,
@@ -301,6 +368,7 @@
       taxable_value: taxableValue,
       tax_amount: taxAmount,
       invoice_total: invoiceTotal,
+      words_amount: wordsAmount,
       tax_mode: igst > 0 ? 'IGST' : 'CGST+SGST',
       ledger_name: ledgerName
     };
@@ -406,6 +474,14 @@
       }
     } else if (!total) {
       issues.push({ field: 'invoice_total', level: 'warn', msg: 'Invoice total is missing.' });
+    }
+
+    if (inv.words_amount && total > 0 && Math.abs(inv.words_amount - total) > 1.0) {
+      issues.push({
+        field: 'invoice_total',
+        level: 'error',
+        msg: 'Amount-in-words (' + inv.words_amount.toFixed(2) + ') does not match Total (' + total.toFixed(2) + ').'
+      });
     }
 
     if (inv.gstin && inv.invoice_number) {
@@ -562,6 +638,8 @@
   window.InvoiceExtractor = {
     extractFromPdf: extractFromPdf,
     extractFromImage: extractFromImage,
+    reconstructPdfRows: reconstructPdfRows,
+    parseIndianWordsAmount: parseIndianWordsAmount,
     parseInvoiceText: parseInvoiceText,
     buildDuplicateMap: buildDuplicateMap,
     isValidGstinFormat: isValidGstinFormat,

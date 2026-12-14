@@ -147,8 +147,60 @@
     return clean;
   }
 
+  function sanitizeFields(parsed) {
+    var clean = {};
+    if (!parsed || typeof parsed !== 'object') return clean;
+    ['party_name', 'gstin', 'invoice_number', 'invoice_date', 'taxable_value', 'tax_amount', 'invoice_total', 'tax_mode'].forEach(function (k) {
+      var v = parsed[k];
+      if (v === null || v === undefined) return;
+      var s = String(v).trim();
+      if (!s) return;
+      if (k === 'gstin') {
+        s = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (s.length === 15 && s[13] === '2') s = s.slice(0, 13) + 'Z' + s[14];
+        if (window.InvoiceExtractor && !window.InvoiceExtractor.isValidGstinFormat(s)) return;
+      }
+      if (k === 'invoice_date' && !/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+        var p = s.split(/[\/\-\.]/);
+        if (p.length === 3) {
+          var day = p[0].padStart(2, '0');
+          var mon = p[1].padStart(2, '0');
+          var yr = p[2].length === 2 ? '20' + p[2] : p[2];
+          if (yr.length === 4 && parseInt(mon, 10) >= 1 && parseInt(mon, 10) <= 12) s = yr + '-' + mon + '-' + day;
+          else return;
+        } else return;
+      }
+      if (k === 'taxable_value' || k === 'tax_amount' || k === 'invoice_total') {
+        var num = parseFloat(s.replace(/[,₹\s]/g, '').replace(/Rs\.?/gi, ''));
+        if (isNaN(num) || num < 0) return;
+        s = num.toFixed(2);
+      }
+      if (k === 'tax_mode' && s !== 'IGST' && s !== 'CGST+SGST') return;
+      clean[k] = s;
+    });
+    return clean;
+  }
+
+  async function extractFieldsViaBridgeVlm(imageDataUrl, onProgress) {
+    if (!imageDataUrl) throw new Error('No preview image available for Bridge VLM.');
+    onProgress && onProgress(25, 'Sending invoice image to local Bridge VLM (127.0.0.1:9001)...');
+    var res = await fetch('http://127.0.0.1:9001/ocr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image_base64: imageDataUrl, engine: 'auto' })
+    });
+    var body = await res.json().catch(function () { return {}; });
+    if (!res.ok || !body.ok) {
+      throw new Error(body.error || 'Bridge not running on 127.0.0.1:9001. Run tally-bridge/start_bridge.bat first.');
+    }
+    onProgress && onProgress(95, 'Done via ' + (body.engine || 'Local VLM'));
+    return { engine: body.engine || 'Local VLM', fields: sanitizeFields(body.fields) };
+  }
+
   window.LocalAiExtractor = {
     MODELS: MODELS,
-    extractFieldsWithLocalAi: extractFieldsWithLocalAi
+    sanitizeFields: sanitizeFields,
+    extractFieldsWithLocalAi: extractFieldsWithLocalAi,
+    extractFieldsViaBridgeVlm: extractFieldsViaBridgeVlm
   };
 })();
