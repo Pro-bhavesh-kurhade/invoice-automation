@@ -165,6 +165,11 @@
   var sampleLedgersBtn = document.getElementById('sampleLedgersBtn');
   var clearLedgersBtn = document.getElementById('clearLedgersBtn');
   var pushLiveBtn = document.getElementById('pushLiveBtn');
+  var aiModelSelect = document.getElementById('aiModelSelect');
+  var runAiBtn = document.getElementById('runAiBtn');
+  var aiProgressWrap = document.getElementById('aiProgressWrap');
+  var aiProgressLabel = document.getElementById('aiProgressLabel');
+  var aiProgressBar = document.getElementById('aiProgressBar');
   var fNotes = document.getElementById('fNotes');
 
   function showToast(msg) {
@@ -581,6 +586,7 @@
         id: id,
         original_name: file.name,
         source: res.source,
+        raw_text: (res.text || '').slice(0, 6000),
         review_status: 'Needs review',
         notes: '',
         uploaded_at: ts,
@@ -615,6 +621,7 @@
       id: id,
       original_name: sample.original_name,
       source: sample.source,
+      raw_text: 'TAX INVOICE\nApex Office Supplies Pvt. Ltd.\nGSTIN: 27AAECA1234F1Z6\nInvoice No: AOS/2026-27/0148\nInvoice Date: 2026-12-10\nTaxable Value: 35000.00\nCGST @ 9%: 3150.00\nSGST @ 9%: 3150.00\nGrand Total: 41300.00',
       review_status: 'Needs review',
       notes: 'Synthetic demo invoice',
       uploaded_at: ts,
@@ -836,6 +843,55 @@
       showToast('Live push failed: ' + err.message);
     } finally {
       pushLiveBtn.disabled = false;
+    }
+  });
+
+  runAiBtn.addEventListener('click', async function () {
+    var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });
+    if (!inv) return;
+    if (!inv.raw_text) {
+      showToast('Re-upload this file to run Local AI extraction.');
+      return;
+    }
+    var modelKey = aiModelSelect.value || 'accurate';
+    runAiBtn.disabled = true;
+    aiModelSelect.disabled = true;
+    runAiBtn.textContent = 'Running...';
+    aiProgressWrap.hidden = false;
+    aiProgressBar.style.width = '5%';
+    aiProgressLabel.textContent = 'Preparing Local AI...';
+
+    try {
+      var aiFields = await window.LocalAiExtractor.extractFieldsWithLocalAi(
+        inv.raw_text,
+        modelKey,
+        function (pct, msg) {
+          aiProgressBar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+          aiProgressLabel.textContent = msg;
+        }
+      );
+      var count = Object.keys(aiFields).length;
+      if (count === 0) {
+        showToast('Local AI could not extract fields from this text.');
+      } else {
+        Object.assign(inv, aiFields);
+        inv.source = 'Local AI (' + (modelKey === 'fast' ? 'SmolLM2-360M' : 'Qwen2.5-0.5B') + ')';
+        inv.updated_at = nowIso();
+        inv.audit = inv.audit || [];
+        inv.audit.push({ action: 'Local AI extraction', at: nowIso(), details: inv.source + ', updated ' + count + ' field(s)' });
+        applyLedgerMatching(inv);
+        saveRecords();
+        selectInvoice(inv.id);
+        showToast('Local AI updated ' + count + ' field(s). Please review.');
+      }
+    } catch (err) {
+      aiProgressLabel.textContent = err.message || 'Local AI failed.';
+      showToast(err.message || 'Local AI failed.');
+    } finally {
+      runAiBtn.disabled = false;
+      aiModelSelect.disabled = false;
+      runAiBtn.textContent = 'Run Local AI';
+      setTimeout(function () { aiProgressWrap.hidden = true; }, 3000);
     }
   });
 

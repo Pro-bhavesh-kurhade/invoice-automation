@@ -219,6 +219,25 @@ tr:hover td { background: color-mix(in srgb, var(--surface-subtle) 55%, transpar
 .preview-meta { font-size: 12.5px; color: var(--text-muted); }
 
 .form-col { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+.ai-bar {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-bar-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ai-bar strong { font-size: 13px; color: var(--text); }
+.ai-sub { display: block; font-size: 11.5px; color: var(--text-muted); }
+.ai-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-controls select {
+  padding: 6px 8px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text);
+  font-family: inherit; font-size: 12.5px;
+}
+.ai-progress .progress-label { margin-bottom: 4px; font-size: 11.5px; }
 .alerts { display: flex; flex-direction: column; gap: 6px; }
 .alert { padding: 8px 12px; border-radius: var(--radius-sm); font-size: 12.5px; font-weight: 500; }
 .alert-error { background: var(--err-soft); color: var(--err); }

@@ -20,6 +20,9 @@ Open the link and start immediately. No installation, no Python setup, no backen
 - **Reads PDFs & Photos in the Browser:**
   - **Digital PDFs:** Extracts selectable text and renders a sharp preview using **PDF.js**.
   - **Scanned PDFs & Images (JPG, PNG, WEBP):** Runs on-device OCR using **Tesseract.js** with a live progress bar.
+- **Optional Local AI Assist (100% Offline):**
+  - Inside the review panel, choose **Fast (`SmolLM2-360M`, ~220 MB)** or **Accurate (`Qwen2.5-0.5B`, ~350 MB)** and click **Run Local AI**.
+  - Powered by **Transformers.js v3**: downloads once into your browser cache, requires no API key, and sends zero data to any server.
 - **Auto-Fills Key GST Fields:** Party Name, 15-character GSTIN, Invoice Number, Invoice Date, Taxable Value, GST split (`CGST+SGST` or `IGST`), Invoice Total, and suggested Tally ledger.
 - **Smart Validation:**
   - Checks Indian GSTIN format (15 characters).

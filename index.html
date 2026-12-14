@@ -161,6 +161,25 @@
           <div class="preview-meta" id="previewMeta"></div>
         </div>
         <form class="form-col" id="reviewForm">
+          <div class="ai-bar" aria-label="Optional Local AI extraction">
+            <div class="ai-bar-head">
+              <div>
+                <strong>Local AI Assist</strong>
+                <span class="ai-sub">100% offline in browser (downloads once)</span>
+              </div>
+              <div class="ai-controls">
+                <select id="aiModelSelect" aria-label="Local AI model">
+                  <option value="accurate">Accurate (Qwen2.5-0.5B, ~350 MB)</option>
+                  <option value="fast">Fast (SmolLM2-360M, ~220 MB)</option>
+                </select>
+                <button class="btn btn-secondary btn-sm" id="runAiBtn" type="button">Run Local AI</button>
+              </div>
+            </div>
+            <div class="ai-progress" id="aiProgressWrap" hidden>
+              <div class="progress-label" id="aiProgressLabel">Starting Local AI...</div>
+              <div class="progress-track"><div class="progress-bar" id="aiProgressBar" style="width:0%"></div></div>
+            </div>
+          </div>
           <div class="alerts" id="validationAlerts"></div>
           <div class="form-grid">
             <div class="field">
@@ -252,6 +271,7 @@
   <datalist id="allLedgersList"></datalist>
 
   <script src="./assets/extractor.js"></script>
+  <script src="./assets/local-ai.js"></script>
   <script src="./assets/tally.js"></script>
   <script src="./assets/exporters.js"></script>
   <script src="./assets/app.js"></script>
