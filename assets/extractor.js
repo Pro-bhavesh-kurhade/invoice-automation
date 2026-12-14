@@ -118,9 +118,20 @@
     var upper = t.toUpperCase();
     var lines = t.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
 
-    // GSTIN
+    // Find ALL valid Indian GSTINs and prefer the Seller GSTIN (before "Bill To" / "Buyer")
     var gstins = upper.match(GSTIN_RE) || [];
-    var gstin = gstins[0] || '';
+    var uniqueGstins = [];
+    gstins.forEach(function (g) {
+      if (uniqueGstins.indexOf(g) === -1) uniqueGstins.push(g);
+    });
+    var gstin = uniqueGstins[0] || '';
+    if (uniqueGstins.length > 1) {
+      var billToIdx = upper.search(/\b(BILL\s*TO|BILLED\s*TO|SHIP\s*TO|BUYER|CUSTOMER)\b/);
+      if (billToIdx > 0) {
+        var headerGstins = upper.slice(0, billToIdx).match(GSTIN_RE) || [];
+        if (headerGstins.length > 0) gstin = headerGstins[0];
+      }
+    }
 
     // Invoice Number
     var invNo = '';
@@ -169,9 +180,28 @@
       /(?:taxable\s*(?:value|amount|amt)|sub\s*total|subtotal)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+)/i
     ]);
 
-    var cgst = parseFloat(findAmount([/cgst[^\d]{0,16}([\d,]+\.\d{2})/i, /cgst[^\d]{0,16}([\d,]+)/i]) || 0);
-    var sgst = parseFloat(findAmount([/sgst[^\d]{0,16}([\d,]+\.\d{2})/i, /sgst[^\d]{0,16}([\d,]+)/i]) || 0);
-    var igst = parseFloat(findAmount([/igst[^\d]{0,16}([\d,]+\.\d{2})/i, /igst[^\d]{0,16}([\d,]+)/i]) || 0);
+    // Extract decimal tax amount after CGST/SGST/IGST, skipping "@ 9%" rate percentages
+    function findTaxComponent(label) {
+      // Match: CGST [@] [9%] [: - Rs] 8,878.23  (strictly requires .dd decimals so "9%" is never matched)
+      var reDec = new RegExp(label + '\\s*(?:@?\\s*\\d{1,2}(?:\\.\\d+)?\\s*%)?[^\\d%\\n]{0,20}(?:rs\\.?|inr|₹)?\\s*([\\d,]+\\.\\d{2})(?!\\s*%)', 'i');
+      var mDec = t.match(reDec);
+      if (mDec && mDec[1]) {
+        var v = cleanNumber(mDec[1]);
+        if (v && parseFloat(v) > 0) return parseFloat(v);
+      }
+      // Fallback: integer amount NOT followed by "%"
+      var reInt = new RegExp(label + '\\s*(?:@?\\s*\\d{1,2}(?:\\.\\d+)?\\s*%)\\s*[:\\-]?\\s*(?:rs\\.?|inr|₹)?\\s*([\\d,]{2,})(?!\\s*%)', 'i');
+      var mInt = t.match(reInt);
+      if (mInt && mInt[1]) {
+        var vi = cleanNumber(mInt[1]);
+        if (vi && parseFloat(vi) > 0) return parseFloat(vi);
+      }
+      return 0;
+    }
+
+    var cgst = findTaxComponent('cgst');
+    var sgst = findTaxComponent('sgst');
+    var igst = findTaxComponent('igst');
 
     var taxAmount = '';
     if (igst > 0) {
@@ -213,6 +243,7 @@
       doc_type: docType,
       party_name: partyName,
       gstin: gstin,
+      all_gstins: uniqueGstins,
       invoice_number: invNo,
       invoice_date: invDate,
       taxable_value: taxableValue,

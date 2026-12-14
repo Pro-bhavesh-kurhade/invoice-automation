@@ -206,6 +206,10 @@
               <label for="fTotal">Invoice Total (INR)</label>
               <input id="fTotal" type="number" step="0.01" class="mono" placeholder="0.00" />
             </div>
+            <div class="field">
+              <label for="fLedger">Expense / Purchase Ledger</label>
+              <input id="fLedger" type="text" list="allLedgersList" placeholder="Purchase Accounts" autocomplete="off" />
+            </div>
             <div class="field field-full">
               <label for="fPartyLedger">Party Tally Ledger <span id="partyMatchBadge" class="inline-badge"></span></label>
               <input id="fPartyLedger" type="text" list="allLedgersList" placeholder="Auto-matched from Tally master or pick from dropdown..." autocomplete="off" />
@@ -213,10 +217,6 @@
                 <input id="fCreateParty" type="checkbox" />
                 <span>Create this party ledger in Tally XML if missing</span>
               </label>
-            </div>
-            <div class="field">
-              <label for="fLedger">Expense / Purchase Ledger</label>
-              <input id="fLedger" type="text" list="allLedgersList" placeholder="Purchase Accounts" autocomplete="off" />
             </div>
             <div class="field field-full">
               <label for="fNotes">Review Notes / Narration</label>
