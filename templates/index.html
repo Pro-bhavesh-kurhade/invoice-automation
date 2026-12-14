@@ -39,9 +39,9 @@
           {% for inv in invoices %}
             <tr>
               <td><div class="file-name">{{ inv.original_name }}</div><div class="tiny muted">Uploaded {{ inv.uploaded_at }}</div></td>
-              <td>{{ inv.party_name or "—" }}</td>
-              <td>{{ inv.invoice_number or "—" }}</td>
-              <td>{{ inv.invoice_total or "—" }}</td>
+              <td>{{ inv.party_name or " - " }}</td>
+              <td>{{ inv.invoice_number or " - " }}</td>
+              <td>{{ inv.invoice_total or " - " }}</td>
               <td><span class="status {% if inv.review_status == 'Approved' %}approved{% elif inv.review_status == 'Rejected' %}rejected{% else %}pending{% endif %}">{{ inv.review_status }}</span></td>
               <td><a class="text-link" href="{{ url_for('invoice_detail', invoice_id=inv.id) }}">Review →</a></td>
             </tr>

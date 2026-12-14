@@ -1,4 +1,4 @@
-# InvoiceDesk — Local Invoice Review Starter
+# InvoiceDesk - Local Invoice Review Starter
 
 A lightweight starter project for a local invoice-review web app. The interface runs in a browser, while Flask and SQLite run on the same Windows PC.
 
