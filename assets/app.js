@@ -7,6 +7,7 @@
     invoices: [],
     ledgers: [],
     bridgeConnected: false,
+    queueFilter: 'all',
     selectedId: null,
     previewCache: {}
   };
@@ -135,6 +136,9 @@
   var auditList = document.getElementById('auditList');
   var deleteInvBtn = document.getElementById('deleteInvBtn');
   var closeWorkspaceBtn = document.getElementById('closeWorkspaceBtn');
+  var nextBillBtn = document.getElementById('nextBillBtn');
+  var filterAllBtn = document.getElementById('filterAllBtn');
+  var filterAttentionBtn = document.getElementById('filterAttentionBtn');
   var approveBtn = document.getElementById('approveBtn');
   var themeBtn = document.getElementById('themeBtn');
   var toastEl = document.getElementById('toast');
@@ -203,25 +207,43 @@
     clearAllBtn.disabled = !hasAny;
   }
 
+  function getFilteredInvoices() {
+    var list = state.invoices.slice().reverse();
+    if (state.queueFilter === 'attention') {
+      list = list.filter(function (inv) {
+        var iss = window.InvoiceExtractor.validateInvoice(inv, state.invoices);
+        return iss.length > 0 || inv.review_status !== 'Approved';
+      });
+    }
+    return list;
+  }
+
   function renderTable() {
     if (state.invoices.length === 0) {
       tableWrap.innerHTML = '<div class="empty-table">No invoices yet. Upload a PDF/image above or click <strong>Try Sample Invoice</strong> to test the full flow.</div>';
       return;
     }
 
+    var rows = getFilteredInvoices();
+    if (rows.length === 0) {
+      tableWrap.innerHTML = '<div class="empty-table">All caught up! No invoices need attention right now.</div>';
+      return;
+    }
+
     var table = document.createElement('table');
     table.innerHTML =
       '<thead><tr>' +
-      '<th>#</th><th>Party / File</th><th>GSTIN</th><th>Invoice No.</th><th>Date</th><th>Total (INR)</th><th>Status</th><th></th>' +
+      '<th>#</th><th>Party / File</th><th>GSTIN</th><th>Invoice No.</th><th>Date</th><th>Total (INR)</th><th>Checks</th><th>Status</th><th></th>' +
       '</tr></thead>';
     var tbody = document.createElement('tbody');
 
-    state.invoices.slice().reverse().forEach(function (inv) {
+    rows.forEach(function (inv) {
       var tr = document.createElement('tr');
       if (inv.id === state.selectedId) tr.className = 'is-selected';
 
       var issues = window.InvoiceExtractor.validateInvoice(inv, state.invoices);
-      var hasErr = issues.some(function (x) { return x.level === 'error'; });
+      var errCount = issues.filter(function (x) { return x.level === 'error'; }).length;
+      var warnCount = issues.filter(function (x) { return x.level === 'warn'; }).length;
 
       var tdId = document.createElement('td');
       tdId.className = 'mono';
@@ -255,10 +277,24 @@
       tdTotal.className = 'mono';
       tdTotal.textContent = inv.invoice_total ? fmtInr(inv.invoice_total) : '-';
 
+      var tdChecks = document.createElement('td');
+      var chip = document.createElement('span');
+      if (errCount > 0) {
+        chip.className = 'check-chip is-err';
+        chip.textContent = errCount + (errCount === 1 ? ' error' : ' errors');
+      } else if (warnCount > 0) {
+        chip.className = 'check-chip is-warn';
+        chip.textContent = warnCount + ' to check';
+      } else {
+        chip.className = 'check-chip is-ok';
+        chip.textContent = 'Clean';
+      }
+      tdChecks.appendChild(chip);
+
       var tdStatus = document.createElement('td');
       var b = document.createElement('span');
       b.className = badgeClass(inv.review_status);
-      b.textContent = inv.review_status + (hasErr ? ' !' : '');
+      b.textContent = inv.review_status;
       tdStatus.appendChild(b);
 
       var tdAct = document.createElement('td');
@@ -269,7 +305,7 @@
       openBtn.addEventListener('click', function () { selectInvoice(inv.id); });
       tdAct.appendChild(openBtn);
 
-      tr.append(tdId, tdParty, tdGstin, tdNo, tdDate, tdTotal, tdStatus, tdAct);
+      tr.append(tdId, tdParty, tdGstin, tdNo, tdDate, tdTotal, tdChecks, tdStatus, tdAct);
       tbody.appendChild(tr);
     });
 
@@ -278,8 +314,44 @@
     tableWrap.appendChild(table);
   }
 
+  var FIELD_MAP = {
+    party_name: fParty,
+    gstin: fGstin,
+    invoice_number: fInvNo,
+    invoice_date: fInvDate,
+    taxable_value: fTaxable,
+    tax_amount: fTax,
+    invoice_total: fTotal,
+    party_ledger: fPartyLedger
+  };
+
+  function applyFieldHighlights(issues) {
+    Object.keys(FIELD_MAP).forEach(function (key) {
+      var input = FIELD_MAP[key];
+      if (!input) return;
+      var wrap = input.closest('.field');
+      if (!wrap) return;
+      wrap.classList.remove('is-error', 'is-warn', 'is-ok');
+      var oldHint = wrap.querySelector('.field-hint');
+      if (oldHint) oldHint.remove();
+
+      var fieldIssues = issues.filter(function (x) { return x.field === key; });
+      if (fieldIssues.length > 0) {
+        var top = fieldIssues.find(function (x) { return x.level === 'error'; }) || fieldIssues[0];
+        wrap.classList.add(top.level === 'error' ? 'is-error' : 'is-warn');
+        var hint = document.createElement('div');
+        hint.className = 'field-hint';
+        hint.textContent = top.msg;
+        wrap.appendChild(hint);
+      } else if (String(input.value || '').trim()) {
+        wrap.classList.add('is-ok');
+      }
+    });
+  }
+
   function renderValidationAlerts(inv) {
     var issues = window.InvoiceExtractor.validateInvoice(inv, state.invoices);
+    applyFieldHighlights(issues);
     validationAlerts.innerHTML = '';
     if (issues.length === 0) {
       var ok = document.createElement('div');
@@ -288,12 +360,12 @@
       validationAlerts.appendChild(ok);
       return;
     }
-    issues.forEach(function (iss) {
-      var d = document.createElement('div');
-      d.className = 'alert ' + (iss.level === 'error' ? 'alert-error' : 'alert-warn');
-      d.textContent = iss.msg;
-      validationAlerts.appendChild(d);
-    });
+    var errCount = issues.filter(function (x) { return x.level === 'error'; }).length;
+    var warnCount = issues.filter(function (x) { return x.level === 'warn'; }).length;
+    var summary = document.createElement('div');
+    summary.className = 'alert ' + (errCount > 0 ? 'alert-error' : 'alert-warn');
+    summary.textContent = (errCount ? errCount + ' error(s)' : '') + (errCount && warnCount ? ' and ' : '') + (warnCount ? warnCount + ' field(s) to double-check' : '') + ': highlighted below.';
+    validationAlerts.appendChild(summary);
   }
 
   function renderAudit(inv) {
@@ -389,8 +461,70 @@
     saveCurrent();
   });
 
+  function findNextUnreviewedId(currentId) {
+    var list = state.invoices;
+    if (list.length <= 1) return null;
+    var idx = list.findIndex(function (x) { return x.id === currentId; });
+    for (var step = 1; step < list.length; step++) {
+      var cand = list[(idx + step) % list.length];
+      if (cand && cand.review_status !== 'Approved') return cand.id;
+    }
+    return null;
+  }
+
   approveBtn.addEventListener('click', function () {
+    var prevId = state.selectedId;
     saveCurrent('Approved');
+    var nextIdToOpen = findNextUnreviewedId(prevId);
+    if (nextIdToOpen != null) {
+      selectInvoice(nextIdToOpen);
+      showToast('Approved! Opened next invoice to review.');
+    } else {
+      showToast('All caught up! Every invoice is approved and ready to export.');
+    }
+  });
+
+  nextBillBtn.addEventListener('click', function () {
+    var nextIdToOpen = findNextUnreviewedId(state.selectedId);
+    if (nextIdToOpen != null) {
+      selectInvoice(nextIdToOpen);
+    } else {
+      showToast('No other bills need review.');
+    }
+  });
+
+  filterAllBtn.addEventListener('click', function () {
+    state.queueFilter = 'all';
+    filterAllBtn.classList.add('is-active');
+    filterAttentionBtn.classList.remove('is-active');
+    renderTable();
+  });
+
+  filterAttentionBtn.addEventListener('click', function () {
+    state.queueFilter = 'attention';
+    filterAttentionBtn.classList.add('is-active');
+    filterAllBtn.classList.remove('is-active');
+    renderTable();
+  });
+
+  // Live re-highlight while user edits any field
+  [fParty, fGstin, fInvNo, fInvDate, fTaxable, fTax, fTotal, fPartyLedger].forEach(function (inp) {
+    if (!inp) return;
+    inp.addEventListener('input', function () {
+      var inv = state.invoices.find(function (x) { return x.id === state.selectedId; });
+      if (!inv) return;
+      var draft = Object.assign({}, inv, {
+        party_name: fParty.value.trim(),
+        gstin: fGstin.value.trim().toUpperCase(),
+        invoice_number: fInvNo.value.trim(),
+        invoice_date: fInvDate.value,
+        taxable_value: fTaxable.value,
+        tax_amount: fTax.value,
+        invoice_total: fTotal.value,
+        party_ledger: fPartyLedger.value.trim()
+      });
+      renderValidationAlerts(draft);
+    });
   });
 
   closeWorkspaceBtn.addEventListener('click', function () {

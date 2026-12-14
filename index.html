@@ -129,7 +129,13 @@
 
     <section class="panel" aria-labelledby="queue-heading">
       <div class="panel-head">
-        <h2 id="queue-heading">Invoice Queue</h2>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <h2 id="queue-heading">Invoice Queue</h2>
+          <div class="filter-pills" role="group" aria-label="Filter queue">
+            <button class="filter-pill is-active" id="filterAllBtn" type="button">All</button>
+            <button class="filter-pill" id="filterAttentionBtn" type="button">Needs attention</button>
+          </div>
+        </div>
         <div class="toolbar-actions">
           <button class="btn btn-primary btn-sm" id="pushLiveBtn" type="button" hidden>Push to Live Tally</button>
           <button class="btn btn-primary btn-sm" id="exportXmlBtn" type="button" disabled>Export Tally XML</button>
@@ -144,6 +150,7 @@
       <div class="workspace-head">
         <h2 id="workspace-heading">Review Invoice</h2>
         <div class="toolbar-actions">
+          <button class="btn btn-secondary btn-sm" id="nextBillBtn" type="button">Next bill &rarr;</button>
           <button class="btn btn-danger btn-sm" id="deleteInvBtn" type="button">Delete</button>
           <button class="btn btn-secondary btn-sm" id="closeWorkspaceBtn" type="button">Close</button>
         </div>

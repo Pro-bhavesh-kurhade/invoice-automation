@@ -237,6 +237,37 @@ tr:hover td { background: color-mix(in srgb, var(--surface-subtle) 55%, transpar
 .field input:focus, .field select:focus, .field textarea:focus {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring);
 }
+/* Confidence highlighting */
+.field.is-error input, .field.is-error select {
+  border-color: var(--err);
+  background: color-mix(in srgb, var(--err-soft) 45%, var(--bg));
+}
+.field.is-warn input, .field.is-warn select {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn-soft) 45%, var(--bg));
+}
+.field.is-ok input, .field.is-ok select {
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
+}
+.field-hint {
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  margin-top: 2px;
+}
+.field.is-error .field-hint { color: var(--err); }
+.field.is-warn .field-hint { color: var(--warn); }
+
+.filter-pills { display: inline-flex; align-items: center; gap: 4px; background: var(--surface-subtle); padding: 3px; border-radius: var(--radius-sm); }
+.filter-pill {
+  padding: 5px 10px; border: 0; border-radius: 5px; background: transparent;
+  color: var(--text-secondary); font-family: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer;
+}
+.filter-pill.is-active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+.check-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.check-chip.is-err { background: var(--err-soft); color: var(--err); }
+.check-chip.is-warn { background: var(--warn-soft); color: var(--warn); }
+.check-chip.is-ok { background: var(--ok-soft); color: var(--ok); }
 .form-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 
 .audit-list { margin-top: 6px; border-top: 1px solid var(--border); padding-top: 10px; }

@@ -275,29 +275,44 @@
 
   function validateInvoice(inv, allInvoices) {
     var issues = [];
-    if (!inv.party_name) issues.push({ level: 'warn', msg: 'Party name is missing.' });
-    if (!inv.invoice_number) issues.push({ level: 'warn', msg: 'Invoice number is missing.' });
-    if (!inv.invoice_date) issues.push({ level: 'warn', msg: 'Invoice date is missing.' });
+    var isOcr = /ocr/i.test(inv.source || '');
+
+    if (!inv.party_name) issues.push({ field: 'party_name', level: 'warn', msg: 'Party name is missing.' });
+    else if (isOcr) issues.push({ field: 'party_name', level: 'warn', msg: 'Read via OCR - double-check spelling.' });
+
+    if (!inv.invoice_number) issues.push({ field: 'invoice_number', level: 'warn', msg: 'Invoice number is missing.' });
+    else if (isOcr) issues.push({ field: 'invoice_number', level: 'warn', msg: 'Read via OCR - verify digits.' });
+
+    if (!inv.invoice_date) issues.push({ field: 'invoice_date', level: 'warn', msg: 'Invoice date is missing.' });
 
     if (inv.gstin && !isValidGstinFormat(inv.gstin)) {
-      issues.push({ level: 'error', msg: 'GSTIN format looks invalid (expected 15-character Indian GSTIN).' });
+      issues.push({ field: 'gstin', level: 'error', msg: 'GSTIN format looks invalid (expected 15-character Indian GSTIN).' });
     } else if (!inv.gstin) {
-      issues.push({ level: 'warn', msg: 'GSTIN is blank (required for B2B GST credit).' });
+      issues.push({ field: 'gstin', level: 'warn', msg: 'GSTIN is blank (required for B2B GST credit).' });
+    } else if (isOcr) {
+      issues.push({ field: 'gstin', level: 'warn', msg: 'Read via OCR - verify 15-char GSTIN.' });
     }
 
     var taxable = parseFloat(inv.taxable_value || 0);
     var tax = parseFloat(inv.tax_amount || 0);
     var total = parseFloat(inv.invoice_total || 0);
+
+    if (!inv.taxable_value || taxable <= 0) {
+      issues.push({ field: 'taxable_value', level: 'warn', msg: 'Taxable value is missing.' });
+    }
+    if (!inv.tax_amount && tax === 0) {
+      issues.push({ field: 'tax_amount', level: 'warn', msg: 'GST / tax amount is blank (verify if exempt).' });
+    }
+
     if (total > 0 && (taxable > 0 || tax > 0)) {
       var expected = taxable + tax;
       if (Math.abs(expected - total) > 1.0) {
-        issues.push({
-          level: 'error',
-          msg: 'Math mismatch: Taxable (' + taxable.toFixed(2) + ') + Tax (' + tax.toFixed(2) + ') = ' + expected.toFixed(2) + ', Total is ' + total.toFixed(2) + '.'
-        });
+        var mathMsg = 'Math mismatch: Taxable (' + taxable.toFixed(2) + ') + Tax (' + tax.toFixed(2) + ') = ' + expected.toFixed(2) + ', Total is ' + total.toFixed(2) + '.';
+        issues.push({ field: 'invoice_total', level: 'error', msg: mathMsg });
+        issues.push({ field: 'tax_amount', level: 'error', msg: 'Check GST amount (does not add up to Total).' });
       }
     } else if (!total) {
-      issues.push({ level: 'warn', msg: 'Invoice total is missing.' });
+      issues.push({ field: 'invoice_total', level: 'warn', msg: 'Invoice total is missing.' });
     }
 
     if (inv.gstin && inv.invoice_number && Array.isArray(allInvoices)) {
@@ -307,8 +322,14 @@
           (other.invoice_number || '').toUpperCase() === inv.invoice_number.toUpperCase();
       });
       if (dup) {
-        issues.push({ level: 'error', msg: 'Possible duplicate of invoice #' + dup.id + ' (' + dup.original_name + ').' });
+        issues.push({ field: 'invoice_number', level: 'error', msg: 'Possible duplicate of invoice #' + dup.id + ' (' + dup.original_name + ').' });
       }
+    }
+
+    if (inv.party_match_method === 'not_found') {
+      issues.push({ field: 'party_ledger', level: 'warn', msg: 'New party ledger (not found in loaded Tally master).' });
+    } else if (inv.party_match_method === 'fuzzy_name') {
+      issues.push({ field: 'party_ledger', level: 'warn', msg: 'Matched by similar name - verify before approving.' });
     }
 
     return issues;
