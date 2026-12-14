@@ -2,26 +2,83 @@
 
 **Live Web App:** **https://pro-bhavesh-kurhade.github.io/invoice-automation/**
 
-A zero-setup, browser-only invoice review and Tally export web app. Open the link and start immediately: no Python, no backend server, no API keys, and uploaded invoices never leave your browser.
+InvoiceDesk Online is a free, browser-only web app that turns PDF and image invoices into reviewed, **Tally-ready XML vouchers** and **Excel CSV summaries**.
 
-## Features
-- **Instant in-browser extraction:**
-  - **PDF.js** reads selectable text from digital PDFs and renders previews.
-  - **Tesseract.js** runs OCR in the browser on scanned PDFs and JPG/PNG/WEBP images.
-- **Smart GST field parsing:** Auto-fills Party Name, GSTIN, Invoice Number, Invoice Date, Taxable Value, GST/Tax amount (CGST+SGST or IGST), Invoice Total, and suggested Tally ledger.
-- **Built-in validation:** Checks 15-character Indian GSTIN format, flags math mismatches (`Taxable + Tax != Total`), and detects duplicate `GSTIN + Invoice Number` pairs.
-- **1-click Sample Invoice:** Test the full review, validation, and export flow immediately without uploading a file.
-- **Side-by-side review & audit log:** Edit extracted fields next to the invoice preview, set status (`Needs review`, `Approved`, `Rejected`), and keep a local audit trail in `localStorage` / `IndexedDB`.
-- **Tally Ledger Master + auto-matching:**
-  - **Zero-install browser mode:** Import your Tally Chart of Accounts export (XML or CSV) or load sample ledgers. InvoiceDesk auto-matches **Party Ledgers** (exact GSTIN first, then fuzzy name match), remembers your **Expense / Purchase Ledger** choice per vendor, provides searchable dropdowns of every ledger, and flags unmatched parties as **New ledger** (with optional auto-create `<LEDGER>` master in the exported Tally XML).
-  - **Optional Live TallyPrime Bridge:** Run [`tally-bridge/start_bridge.bat`](./tally-bridge/README.md) locally on Windows if you want live `GET /ledgers` sync and direct `POST /push` into TallyPrime (`localhost:9000`).
-- **Dual export:**
-  - **Tally-ready XML** (`Tally_Vouchers_Import.xml`) with Purchase/Sales vouchers and CGST/SGST/IGST entries.
-  - **Excel-ready CSV** (`InvoiceDesk_Export.csv`) with UTF-8 BOM.
+Open the link and start immediately. No installation, no Python setup, no backend server, no API key, and your client invoices never leave your computer.
+
+---
+
+## Try It in 10 Seconds
+1. Open **[InvoiceDesk Online](https://pro-bhavesh-kurhade.github.io/invoice-automation/)**.
+2. Click **Try Sample Invoice** (loads a realistic synthetic Indian GST invoice).
+3. Click **Load Sample Ledgers** (loads sample Tally ledgers and auto-matches the party by GSTIN).
+4. Click **Approve & Save**, then click **Export Tally XML** or **Export Excel CSV**.
+
+---
+
+## What It Does
+- **Reads PDFs & Photos in the Browser:**
+  - **Digital PDFs:** Extracts selectable text and renders a sharp preview using **PDF.js**.
+  - **Scanned PDFs & Images (JPG, PNG, WEBP):** Runs on-device OCR using **Tesseract.js** with a live progress bar.
+- **Auto-Fills Key GST Fields:** Party Name, 15-character GSTIN, Invoice Number, Invoice Date, Taxable Value, GST split (`CGST+SGST` or `IGST`), Invoice Total, and suggested Tally ledger.
+- **Smart Validation:**
+  - Checks Indian GSTIN format (15 characters).
+  - Flags math mismatches (`Taxable Value + GST != Invoice Total`).
+  - Warns about possible duplicate invoices (`GSTIN + Invoice Number`).
+- **Side-by-Side Review & Audit Log:** Verify and edit extracted fields next to the invoice preview, set status (`Needs review`, `Approved`, `Rejected`), and keep a local timestamped audit log.
+- **Dual Exports:**
+  - **Tally-ready XML (`Tally_Vouchers_Import.xml`):** Generates Purchase/Sales vouchers with CGST/SGST/IGST entries (and optional `<LEDGER ACTION="Create">` masters for new parties).
+  - **Excel-ready CSV (`InvoiceDesk_Export.csv`):** UTF-8 CSV ready to open directly in Microsoft Excel or Google Sheets.
+
+---
+
+## Two Ways to Connect Tally Ledgers
+
+### Mode 1: Zero-Install Browser Mode (Recommended)
+1. In **TallyPrime**, export your ledgers once (**Chart of Accounts > Ledgers > Export** as XML or CSV).
+2. In **InvoiceDesk Online**, click **Import Ledgers (XML/CSV)**.
+3. Upload up to 10+ invoices:
+   - **Party Ledger** auto-matches by **exact GSTIN first**, then by **fuzzy party name**.
+   - **Expense / Purchase Ledger** remembers your choice per vendor automatically for future uploads.
+   - If no match is found, it shows a **New ledger** badge so you can either pick an existing ledger from the **searchable dropdown** or check **Create this party ledger in Tally XML if missing**.
+4. Approve your invoices and click **Export Tally XML** to import all vouchers into Tally in one step.
+
+### Mode 2: Optional Live TallyPrime Bridge (Windows Only)
+If you want live two-way sync directly with TallyPrime on `http://localhost:9000`:
+1. Open **TallyPrime** with your company loaded and ensure its HTTP server is enabled on port `9000` (`F1: Help > Settings > Connectivity > Client/Server configuration`).
+2. Double-click [`tally-bridge/start_bridge.bat`](./tally-bridge/start_bridge.bat) (uses built-in Python 3, zero `pip install`).
+3. Click **Connect Live Bridge** in InvoiceDesk Online to pull live ledgers and enable the **Push to Live Tally** button.
+
+*(Why is the bridge needed? Browsers block HTTPS websites like GitHub Pages from calling plain HTTP `localhost:9000` directly due to CORS and Mixed Content rules.)*
+
+---
+
+## Project Structure
+
+```text
+invoice-automation/
+├── index.html                    # Main web app UI
+├── assets/
+│   ├── styles.css                # Light/dark theme & responsive layout
+│   ├── extractor.js              # PDF.js, Tesseract.js OCR, GST parser & sample generator
+│   ├── tally.js                  # Tally XML/CSV ledger parser, auto-matcher & bridge client
+│   ├── exporters.js              # Tally XML & Excel CSV generators
+│   └── app.js                    # Queue state, IndexedDB/localStorage & review workflow
+├── tally-bridge/                 # Optional zero-dependency local TallyPrime bridge
+│   ├── tally_bridge.py
+│   ├── start_bridge.bat
+│   └── README.md
+├── LICENSE                       # MIT License
+└── README.md
+```
+
+---
 
 ## Privacy & Accounting Safety
-- All files and extracted records stay strictly in your own browser (`IndexedDB` and `localStorage`). Nothing is sent to any external server.
-- Always test exported Tally XML files on a **separate test company** before posting to live books.
+- **100% client-side:** Invoice files are stored locally in your browser's `IndexedDB`, and extracted records/ledger memory stay in `localStorage`. Nothing is sent to any external server.
+- **Always verify before posting:** OCR can misread blurry scans or handwritten invoices. Review every field and **always test imported Tally XML files on a separate test company** before importing into live books.
+
+---
 
 ## License
 Released under the [MIT License](./LICENSE).
